@@ -1,0 +1,9 @@
+.conda/
+
+.vscode/
+
+run/
+
+report/
+
+*_pycache_*

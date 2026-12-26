@@ -1,0 +1,11 @@
+name: vm-factory
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  # requirements.txt 中的 GPU 安装包适用于 Windows x64 和 Python 3.11。
+  - python=3.11
+  - pip
+  - setuptools<82
+  - pip:
+      - "-r requirements.txt"
