@@ -1,5 +1,17 @@
 # 项目开发约定
 
+## Python 文件头
+
+新建 Python 文件时，在所有导入之前使用以下模块文档字符串。首行用一句英文概括当前模块的用途，作者固定为 `Ale`，日期填写文件创建当天的日期（`YYYY-MM-DD`）。修改已有文件时保留原创建日期。
+
+```python
+"""Image datasets for classification, detection, keypoints and segmentation.
+
+author: Ale
+date: 2026-12-25
+"""
+```
+
 ## 类型声明
 
 - `src/common/types.py` 只定义 `doc/类型定义.md` 中约定的 `dataclass`，并将这些类型加入 `__all__`。不使用类型别名代替数据类，不自行添加文档之外的类型。

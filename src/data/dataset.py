@@ -5,12 +5,12 @@ date: 2026-12-25
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from copy import copy
-from pathlib import Path
-from typing import Self, cast, overload
+from typing import Generic, TypeVar
 
-from PIL import Image as PILImage
+import torch
+from PIL import Image, ImageDraw
 from torch import Generator, Tensor
 from torch.utils.data import DataLoader, Dataset
 from torchvision import tv_tensors
@@ -18,207 +18,180 @@ from torchvision.transforms import v2
 from torchvision.transforms.functional import pil_to_tensor
 
 from src.common.types import (
-    Annotation,
-    ClsAnnotation,
-    DetAnnotation,
-    Image,
-    IndexSplit,
-    KeypointAnnotation,
-    Sample,
-    SegAnnotation,
-    SegTarget,
-    Target,
+    ClsAnn,
+    ClsTgt,
+    DetAnn,
+    DetTgt,
+    Img,
+    KeypointAnn,
+    KeypointTgt,
+    Smpl,
+    SSegAnn,
+    SSegTgt,
+    Tgt,
 )
-from src.data.augment import INPUT_SIZE, build_preprocess
-from src.data.labelme import PolygonMasks
+from src.data.augment import preprocess
 
 __all__ = [
     'ClsDataset',
     'DetDataset',
     'ImageDataset',
-    'ImageFiles',
     'KeypointDataset',
-    'SegDataset',
+    'SSegDataset',
     'build_loaders',
+    'collate_fn',
 ]
 
 
-# -----------------------------------------------------------------------------------------
-# Dataset classes
-# -----------------------------------------------------------------------------------------
-
-class ImageFiles(Sequence[Image]):
-    """Read RGB tensors on demand in the supplied path order."""
-
-    def __init__(self, paths: Sequence[str | Path]) -> None:
-        self.paths = tuple(paths)
-
-    def __len__(self) -> int:
-        return len(self.paths)
-
-    def subset(self, indices: Sequence[int]) -> "ImageFiles":
-        """Select paths in index order without decoding the images."""
-        return ImageFiles([self.paths[i] for i in indices])
-
-    @overload
-    def __getitem__(self, index: int) -> Image: ...
-
-    @overload
-    def __getitem__(self, index: slice) -> list[Image]: ...
-
-    def __getitem__(self, index: int | slice) -> Image | list[Image]:
-        if isinstance(index, slice):
-            return [self[i] for i in range(*index.indices(len(self)))]
-        with PILImage.open(self.paths[index]) as image:
-            return pil_to_tensor(image.convert("RGB"))
+_T = TypeVar("_T", bound=Tgt)
 
 
-def _xyxy_boxes(boxes: Tensor, img: Image) -> tv_tensors.BoundingBoxes:
-    height, width = img.shape[-2:]
-    # torchvision accepts these keywords in __new__, but Tensor.__init__ omits them.
-    return tv_tensors.BoundingBoxes(  # pyright: ignore[reportCallIssue]
-        boxes, format="XYXY", canvas_size=(height, width)
-    )
+class ImageDataset(Dataset, ABC, Generic[_T]):
+    """缓存未增广的图像与训练目标。"""
 
-
-class ImageDataset(Dataset, ABC):
-    """Pair a sequence of RGB tensors with its annotations."""
-
-    def __init__(
-        self,
-        imgs: Sequence[Image],
-        anns: Sequence[Annotation],
-        *,
-        size: tuple[int, int] | None = None,
-        mean: Sequence[float] | None = None,
-        std: Sequence[float] | None = None,
-    ) -> None:
-        if len(imgs) != len(anns):
-            raise ValueError("Expected one annotation per image.")
-        self.img = imgs
-        self.anns = anns
-        self.name = type(self).__name__
+    def __init__(self, samples: Sequence[Smpl]) -> None:
+        self.sample_ids = tuple(sample.id for sample in samples)
+        self.items: list[tuple[Img, _T]] = []
         self.classes: tuple[str, ...] = ()
-        self.sample_ids = tuple(f"{i + 1:06d}" for i in range(len(imgs)))
-        self.image_paths: tuple[str, ...] = ()
-        self.annotation_paths: tuple[str, ...] = ()
-
-        self.transform = build_preprocess(size=size, mean=mean, std=std)
+        self.transform: v2.Transform | None = None
 
     def __len__(self) -> int:
-        return len(self.img)
-
-    def subset(self, indices: Sequence[int]) -> Self:
-        """Keep the original IDs and paths, even after reordering."""
-        dataset = copy(self)
-        if isinstance(self.img, ImageFiles):
-            dataset.img = self.img.subset(indices)
-        else:
-            dataset.img = [self.img[i] for i in indices]
-        if isinstance(self.anns, PolygonMasks):
-            dataset.anns = self.anns.subset(indices)
-        else:
-            dataset.anns = [self.anns[i] for i in indices]
-        dataset.sample_ids = tuple(self.sample_ids[i] for i in indices)
-        if self.image_paths:
-            dataset.image_paths = tuple(self.image_paths[i] for i in indices)
-            dataset.annotation_paths = tuple(self.annotation_paths[i] for i in indices)
-        return dataset
-
-    def subsets(self, splits: IndexSplit) -> dict[str, Self]:
-        """Build the named subsets expected by build_loaders without decoding samples."""
-        return {
-            name: self.subset(indices)
-            for name, indices in zip(("train", "val", "test"), splits, strict=True)
-        }
-
-    def summary(self) -> str:
-        """Summarize metadata without decoding any images."""
-        return f"{self.name} | {self.task()} | {len(self)} images | classes={self.classes}"
-
-    def with_transform(self, transform: v2.Transform) -> Self:
-        """Share samples and prepend augmentation without changing the original dataset."""
-        dataset = copy(self)
-        dataset.transform = v2.Compose([transform, self.transform])
-        return dataset
-
-    def _read(self, index: int) -> Sample:
-        return self.img[index], self.anns[index]
+        return len(self.items)
 
     @abstractmethod
-    def __getitem__(self, index: int) -> tuple[Tensor, Target]:
-        """Return the image and a target dictionary with labels and optional boxes."""
+    def __getitem__(self, index: int) -> tuple[Img, _T]:
+        """返回图像和任务目标。"""
 
     @abstractmethod
     def task(self) -> str:
-        """Return the dataset task code."""
+        """返回任务标识。"""
 
 
-class ClsDataset(ImageDataset):
-    """Image classification dataset."""
+class ClsDataset(ImageDataset[ClsTgt]):
+    """图像分类。"""
 
-    @property
-    def labels(self) -> list[int]:
-        """Return one integer per image for single-label stratification."""
-        return [int(ann["labels"].item()) for ann in self.anns]
+    def __init__(self, samples: Sequence[Smpl]) -> None:
+        super().__init__(samples)
+        for sample in samples:
+            ann = sample.anno
+            if not isinstance(ann, ClsAnn):
+                raise TypeError(f"{sample.id}: expected ClsAnn, got {type(ann).__name__}")
+            tgt = ClsTgt(torch.tensor(ann.label, dtype=torch.long))
+            self.items.append((sample.img, tgt))
 
-    def __getitem__(self, index: int) -> tuple[Tensor, Target]:
-        img, ann = self._read(index)
-        img, cls = self.transform(tv_tensors.Image(img), cast(ClsAnnotation, ann).copy())
-        return img, {"labels": cls["labels"]}
+    def __getitem__(self, index: int) -> tuple[Img, ClsTgt]:
+        img, tgt = self.items[index]
+        if self.transform is not None:
+            img = Img(self.transform(img.data))
+        return img, tgt
 
     def task(self) -> str:
         return "cls"
 
 
-class DetDataset(ImageDataset):
-    """Object detection dataset with pixel-space XYXY boxes."""
+class DetDataset(ImageDataset[DetTgt]):
+    """目标检测，边界框采用 XYXY 像素坐标。"""
 
-    def __getitem__(self, index: int) -> tuple[Tensor, Target]:
-        img, ann = self._read(index)
-        det = cast(DetAnnotation, ann).copy()
-        det["boxes"] = _xyxy_boxes(det["boxes"], img)
-        img, det = self.transform(tv_tensors.Image(img), det)
-        return img, {"boxes": det["boxes"], "labels": det["labels"]}
+    def __init__(self, samples: Sequence[Smpl]) -> None:
+        super().__init__(samples)
+        for sample in samples:
+            ann = sample.anno
+            if not isinstance(ann, DetAnn):
+                raise TypeError(f"{sample.id}: expected DetAnn, got {type(ann).__name__}")
+            labels = torch.tensor(ann.labels, dtype=torch.long)
+            boxes = torch.tensor([
+                [b.top_left.x, b.top_left.y, b.bottom_right.x, b.bottom_right.y] for b in ann.boxes
+            ], dtype=torch.float32).reshape(-1, 4)
+            keep = (boxes[:, 2:] > boxes[:, :2]).all(dim=1)
+            self.items.append((sample.img, DetTgt(labels[keep], boxes[keep])))
+
+    def __getitem__(self, index: int) -> tuple[Img, DetTgt]:
+        img, tgt = self.items[index]
+        if self.transform is None:
+            return img, tgt
+        height, width = img.data.shape[-2:]
+        boxes = tv_tensors.BoundingBoxes(  # pyright: ignore[reportCallIssue]
+            tgt.boxes, format="XYXY", canvas_size=(height, width)
+        )
+        data, boxes = self.transform(tv_tensors.Image(img.data), boxes)
+        keep = (boxes[:, 2:] > boxes[:, :2]).all(dim=1)
+        return Img(data), DetTgt(tgt.labels[keep], boxes[keep])
 
     def task(self) -> str:
         return "det"
 
 
-class KeypointDataset(ImageDataset):
-    """Transform pixel coordinates with the same v2 geometry as the image."""
+class KeypointDataset(ImageDataset[KeypointTgt]):
+    """关键点与图像同步变换。"""
 
-    def __getitem__(self, index: int) -> tuple[Tensor, Target]:
-        img, ann = self._read(index)
-        keypoints = cast(KeypointAnnotation, ann).copy()
-        # torchvision 0.16 has no KeyPoints tensor. A zero-area box tracks XY.
-        boxes = _xyxy_boxes(keypoints["points"].repeat(1, 2), img)
-        img, boxes = self.transform(tv_tensors.Image(img), boxes)
-        keypoints["points"] = boxes[:, :2]
-        return img, keypoints
+    def __init__(self, samples: Sequence[Smpl]) -> None:
+        super().__init__(samples)
+        for sample in samples:
+            ann = sample.anno
+            if not isinstance(ann, KeypointAnn):
+                raise TypeError(f"{sample.id}: expected KeypointAnn, got {type(ann).__name__}")
+            labels = torch.tensor(ann.labels, dtype=torch.long)
+            points = torch.tensor([(p.x, p.y) for p in ann.points], dtype=torch.float32).reshape(-1, 2)
+            self.items.append((sample.img, KeypointTgt(labels, points)))
+
+    def __getitem__(self, index: int) -> tuple[Img, KeypointTgt]:
+        img, tgt = self.items[index]
+        if self.transform is None:
+            return img, tgt
+        # torchvision 0.16 没有 KeyPoints，用零面积框同步变换坐标。
+        height, width = img.data.shape[-2:]
+        boxes = tv_tensors.BoundingBoxes(  # pyright: ignore[reportCallIssue]
+            tgt.points.repeat(1, 2), format="XYXY", canvas_size=(height, width)
+        )
+        data, boxes = self.transform(tv_tensors.Image(img.data), boxes)
+        return Img(data), KeypointTgt(tgt.labels, boxes[:, :2])
 
     def task(self) -> str:
         return "keypoint"
 
 
-class SegDataset(ImageDataset):
-    """Image segmentation dataset."""
+class SSegDataset(ImageDataset[SSegTgt]):
+    """语义分割，忽略区域优先于类别区域。"""
 
-    ignore_index: int = -100
+    def __init__(self, samples: Sequence[Smpl], ignore_index: int = -100) -> None:
+        super().__init__(samples)
+        self.ignore_index = ignore_index
+        for sample in samples:
+            ann = sample.anno
+            if not isinstance(ann, SSegAnn):
+                raise TypeError(f"{sample.id}: expected SSegAnn, got {type(ann).__name__}")
+            height, width = sample.img.data.shape[-2:]
+            canvas = Image.new("I", (width, height))
+            draw = ImageDraw.Draw(canvas)
+            for polygon, label in zip(ann.polygons, ann.labels, strict=True):
+                draw.polygon([(p.x, p.y) for p in polygon.points], fill=label)
+            for polygon in ann.ignored:
+                draw.polygon([(p.x, p.y) for p in polygon.points], fill=ignore_index)
+            tgt = SSegTgt(pil_to_tensor(canvas)[0].long())
+            self.items.append((sample.img, tgt))
 
-    def __getitem__(self, index: int) -> tuple[Tensor, Target]:
-        img, ann = self._read(index)
-        seg = cast(SegAnnotation, ann).copy()
-        seg["mask"] = tv_tensors.Mask(seg["mask"])
-        if "boxes" in seg:
-            seg["boxes"] = _xyxy_boxes(seg["boxes"], img)
-        img, seg = self.transform(tv_tensors.Image(img), seg)
-        mask = seg["mask"].long()
-        target: SegTarget = {"labels": mask.masked_fill(mask == 255, self.ignore_index)}
-        return img, target
+    def __getitem__(self, index: int) -> tuple[Img, SSegTgt]:
+        img, tgt = self.items[index]
+        if self.transform is None:
+            return img, tgt
+        data, mask = self.transform(tv_tensors.Image(img.data), tv_tensors.Mask(tgt.mask))
+        return Img(data), SSegTgt(mask.long())
 
     def task(self) -> str:
-        return "seg"
+        return "sseg"
+
+
+def collate_fn(
+    batch: Sequence[tuple[Img, Tgt]],
+) -> tuple[Tensor, Tensor] | tuple[list[Tensor], tuple[Tgt, ...]]:
+    """按目标类型组批，检测和关键点保留每张图的变长目标。"""
+    imgs, tgts = zip(*batch, strict=True)
+    images = [img.data for img in imgs]
+    if isinstance(tgts[0], ClsTgt):
+        return torch.stack(images), torch.stack([tgt.label for tgt in tgts])
+    if isinstance(tgts[0], SSegTgt):
+        return torch.stack(images), torch.stack([tgt.mask for tgt in tgts])
+    return images, tgts
 
 
 def build_loaders(
@@ -226,36 +199,18 @@ def build_loaders(
     *,
     batch_size: int,
     num_workers: int = 0,
-    size: int | tuple[int, int] | None = None,
-    mean: Sequence[float] | None = None,
-    std: Sequence[float] | None = None,
-    train_transform: v2.Transform | None = None,
-    transform: Callable[[int, bool], v2.Transform] | None = None,
+    train_transform: v2.Transform = preprocess,
+    eval_transform: v2.Transform = preprocess,
     generator: Generator | None = None,
 ) -> tuple[DataLoader, DataLoader, DataLoader]:
-    """Build the selected transform for training and for shared validation/test use.
-
-    Without a preset, train_transform is prepended to the shared preprocessing.
-    Shallow copies keep the original datasets unchanged for sample previews.
-    """
     train, val, test = (copy(datasets[name]) for name in ("train", "val", "test"))
-    if transform is not None:
-        if size is None:
-            size = INPUT_SIZE
-        if type(size) is not int or size < 1:
-            raise ValueError("A transform preset requires a positive image size")
-        if mean is not None or std is not None or train_transform is not None:
-            raise ValueError("The transform preset already defines normalization and augmentation")
-        train.transform = transform(size, True)
-        val.transform = test.transform = transform(size, False)
-    else:
-        if size is not None or mean is not None or std is not None:
-            preprocess = build_preprocess(size=size, mean=mean, std=std)
-            train.transform = val.transform = test.transform = preprocess
-        if train_transform is not None:
-            train = train.with_transform(train_transform)
+    train.transform = train_transform
+    val.transform = test.transform = eval_transform
     return (
-        DataLoader(train, batch_size=batch_size, num_workers=num_workers, shuffle=True, generator=generator),
-        DataLoader(val, batch_size=batch_size, num_workers=num_workers),
-        DataLoader(test, batch_size=batch_size, num_workers=num_workers),
+        DataLoader(
+            train, batch_size, shuffle=True, num_workers=num_workers,
+            generator=generator, collate_fn=collate_fn,
+        ),
+        DataLoader(val, batch_size, num_workers=num_workers, collate_fn=collate_fn),
+        DataLoader(test, batch_size, num_workers=num_workers, collate_fn=collate_fn),
     )
