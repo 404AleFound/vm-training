@@ -16,13 +16,13 @@ from torchvista import trace_model
 from src.algorithm.deeplabv3plus import DeepLabV3Plus
 from src.common.config import save_config
 from src.common.json import write_json
-from src.common.logger import RUN_END, shutdown_logging, start_run
+from src.common.logging import RUN_END, shutdown_logging, start_run
 from src.common.types import GlobalConfig, TrainConfig
 from src.common.utils import set_seed
 from src.data import augment
-from src.data.builder import build_dataset, load_dataset_config
-from src.data.dataset import build_loaders
-from src.data.split import save_split_csv, split_segmentation_dataset
+from src.data.builder import discover_samples, load_dataset_config, load_samples
+from src.data.dataset import SSegDataset, build_loaders
+from src.data.split import split_dataset
 from src.training import (
     SegEvaluator,
     SegLoss,
@@ -64,11 +64,12 @@ save_config(run_dir, config)
 # ---------------------------------------------------------------------------------------------
 # %% 03. 数据集划分与预览
 # ---------------------------------------------------------------------------------------------
-dataset = build_dataset(config.dataset, max_samples=config.max_samples, seed=config.seed)
-datasets = split_segmentation_dataset(dataset, ratios=config.split_ratios, seed=config.seed)
+cfg = config.dataset
+dataset = SSegDataset(load_samples(discover_samples(cfg), cfg), ignore_index=cfg.get("ignore_index", -100))
+dataset.classes = tuple(cfg["classes"].values())
+datasets = split_dataset(dataset, ratios=config.split_ratios, seed=config.seed, max_samples=config.max_samples)
 logger.info("样本数 %s", {name: len(part) for name, part in datasets.items()})
 
-save_split_csv(datasets, run_dir / "split.csv")
 save_sample_preview(datasets["train"], run_dir / "train_samples.png")
 
 # ---------------------------------------------------------------------------------------------
@@ -85,9 +86,9 @@ train_loader, val_loader, test_loader = build_loaders(
 # %% 05. 模型构建与结构预览
 # ---------------------------------------------------------------------------------------------
 device = torch.device(train_config.device)
-classes = config.dataset.class_names
+classes = dataset.classes
 model_factory = DeepLabV3Plus
-model = model_factory(num_classes=len(classes), checkpoint_file=None).to(device).eval()
+model = model_factory().to(device).eval()
 example = torch.zeros(1, 3, train_config.size, train_config.size, device=device)
 with torch.inference_mode():
     logger.info("%s | %s -> %s", model_factory.__name__, example.shape, model(example).shape)
@@ -97,10 +98,10 @@ with patch.object(model.backbone, "norm1_name", "stem", create=True):
     trace_model(model=model, inputs=example, height=400, export_path=str(graph_path))
 
 # 验证集前景 IoU 相同时，优先保留损失较低的权重。
-criterion = SegLoss.CrossEntropy(ignore_index=config.dataset.ignore_index)
+criterion = SegLoss.CrossEntropy(ignore_index=dataset.ignore_index)
 optimizer = AdamW(model.parameters(), lr=train_config.lr, weight_decay=train_config.weight_decay)
 scheduler = CosineAnnealingLR(optimizer, T_max=train_config.epochs, eta_min=min_lr)
-evaluator = SegEvaluator(len(classes), ignore_index=config.dataset.ignore_index)
+evaluator = SegEvaluator(len(classes), ignore_index=dataset.ignore_index)
 monitor = SegMetric.ForegroundIoU()
 metrics = [
     monitor, SegMetric.PixelAccuracy(), SegMetric.MeanIoU(), SegMetric.MeanDice(),

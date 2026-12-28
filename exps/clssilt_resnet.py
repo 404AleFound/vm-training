@@ -13,14 +13,14 @@ from torchvision.models import ResNet18_Weights, resnet18
 
 from src.common.config import save_config
 from src.common.csv import write_csv
-from src.common.logger import RUN_END, shutdown_logging, start_run
+from src.common.logging import RUN_END, shutdown_logging, start_run
 from src.common.report import write_classification_report
-from src.common.types import GlobalConfig, IndexSplit, TrainConfig
+from src.common.types import GlobalConfig, TrainConfig
 from src.common.utils import set_seed
 from src.data import augment
-from src.data.builder import build_dataset, load_dataset_config
+from src.data.builder import discover_samples, load_dataset_config, load_samples
 from src.data.dataset import ClsDataset, build_loaders
-from src.data.split import save_split_csv, split_indices
+from src.data.split import split_dataset
 from src.data.statistic import summarize_distribution
 from src.training import ClsEvaluator, ClsLoss, ClsMetric, cls_batch_step, evaluate_classification, fit
 from src.training.checkpoint import load_checkpoint
@@ -44,28 +44,22 @@ save_config(run_dir, global_config)
 # ---------------------------------------------------------------------------------------------
 # %% 03. 数据载入与检查
 # ---------------------------------------------------------------------------------------------
-dataset = build_dataset(
-    global_config.dataset,
-    max_samples=global_config.max_samples,
-    seed=global_config.seed,
-)
-if not isinstance(dataset, ClsDataset) or dataset.classes != ("NoSilt", "Silt"):
+cfg = global_config.dataset
+dataset = ClsDataset(load_samples(discover_samples(cfg), cfg))
+dataset.classes = tuple(cfg["classes"].values())
+if dataset.classes != ("NoSilt", "Silt"):
     raise ValueError("淤泥分类试验要求类别顺序为 NoSilt、Silt")
-logger.info(dataset.summary())
-classes, labels = dataset.classes, dataset.labels
-if 0 not in labels:
+classes = dataset.classes
+if not any(tgt.label.item() == 0 for _, tgt in dataset.items):
     raise ValueError("当前样本缺少已核验的 NoSilt 负样本，空标注不能用于二分类。")
 
 # ---------------------------------------------------------------------------------------------
 # %% 04. 数据集划分与预览
 # ---------------------------------------------------------------------------------------------
-splits: IndexSplit = split_indices(
-    len(dataset), labels=labels, ratios=global_config.split_ratios, seed=global_config.seed,
+datasets = split_dataset(
+    dataset, ratios=global_config.split_ratios, seed=global_config.seed, max_samples=global_config.max_samples,
 )
-distribution = summarize_distribution(labels, splits, classes, logger)
-datasets = dataset.subsets(splits)
-
-save_split_csv(datasets, run_dir / "split.csv")
+distribution = summarize_distribution(datasets, logger)
 save_class_preview(datasets["train"], run_dir / "samples.png")
 
 # ---------------------------------------------------------------------------------------------

@@ -24,6 +24,8 @@ __all__ = [
     "ISegPred",
     "ISegTgt",
     "Img",
+    "KeypointAnn",
+    "KeypointTgt",
     "Mtrcs",
     "Plgn",
     "Pred",
@@ -45,7 +47,7 @@ __all__ = [
 
 @dataclass(frozen=True)
 class Img:
-    data: Tensor  # RGB [3,H,W]，uint8 或 [0,1] 浮点数
+    data: Tensor  # RGB [3,H,W]，原图为 uint8 或 [0,1] 浮点数，标准化后可超出该范围
 
 
 @dataclass(frozen=True)
@@ -130,6 +132,12 @@ class ISegAnn(Ann):
     ignored: Sequence[Plgn] = ()
 
 
+@dataclass(frozen=True)
+class KeypointAnn(Ann):
+    labels: Sequence[int]
+    points: Sequence[Pt]
+
+
 # 4. 训练目标类型
 
 
@@ -154,6 +162,12 @@ class ISegTgt(Tgt):
     labels: Tensor                                  # 实例类别，int64 [N]
     masks: Tensor                                   # 实例掩码，bool [N,H,W]
     boxes: Tensor | None = None                     # XYXY 框，float32 [N,4]
+
+
+@dataclass(frozen=True)
+class KeypointTgt(Tgt):
+    labels: Tensor  # int64 [N]
+    points: Tensor  # XY，float32 [N,2]
 
 
 # 5. 模型预测类型

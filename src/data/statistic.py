@@ -1,36 +1,38 @@
-"""Dataset statistics."""
+"""Summarize class distributions in image dataset splits.
+
+author: Ale
+date: 2026-12-28
+"""
 
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping
 from logging import Logger
 
-from src.common.types import ClassStats, IndexSplit
+from src.data.dataset import ClsDataset
 
 __all__ = ["class_distribution", "summarize_distribution"]
 
 
-def class_distribution(labels: Iterable[int]) -> dict[int, ClassStats]:
-    """Return the count and fraction of samples for every observed class."""
+def class_distribution(labels: Iterable[int]) -> dict[int, tuple[int, float]]:
+    """统计类别数量和占比。"""
     counts = Counter(labels)
     total = counts.total()
-    return {label: ClassStats(count, count / total) for label, count in sorted(counts.items())}
+    return {label: (count, count / total) for label, count in sorted(counts.items())}
 
 
 def summarize_distribution(
-    labels: Sequence[int],
-    splits: IndexSplit,
-    classes: Sequence[str],
-    logger: Logger,
-) -> dict[str, dict[int, ClassStats]]:
-    """Check class coverage and log counts and ratios for each split."""
+    datasets: Mapping[str, ClsDataset], logger: Logger,
+) -> dict[str, dict[int, tuple[int, float]]]:
+    """从缓存目标统计子集类别分布，不触发增广。"""
     distribution = {}
-    for name, indices in zip(("train", "val", "test"), splits):
-        stats = class_distribution(labels[i] for i in indices)
-        if set(stats) != set(range(len(classes))):
-            raise ValueError(f"{name} expected classes {list(classes)}, found IDs {list(stats)}")
+    for name, part in datasets.items():
+        stats = class_distribution(int(tgt.label.item()) for _, tgt in part.items)
+        if not stats or (part.classes and set(stats) != set(range(len(part.classes)))):
+            raise ValueError(f"{name} 类别覆盖不完整，实际类别 ID：{list(stats)}")
         distribution[name] = stats
         summary = " | ".join(
-            f"{classes[i]}={s.count} ({s.ratio:.1%})" for i, s in stats.items()
+            f"{part.classes[i] if part.classes else i}={count} ({ratio:.1%})"
+            for i, (count, ratio) in stats.items()
         )
-        logger.info("%-5s | %d images | %s", name, len(indices), summary)
+        logger.info("%-5s | %d images | %s", name, len(part), summary)
     return distribution

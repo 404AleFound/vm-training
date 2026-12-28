@@ -11,7 +11,7 @@ from matplotlib.ticker import MaxNLocator
 from sklearn.metrics import ConfusionMatrixDisplay
 from torch import Tensor
 
-from src.common.types import ClassificationResult, FitResult
+from src.common.types import ClassificationResult, ClsTgt, FitResult
 from src.data.dataset import ClsDataset, ImageDataset
 from src.data.visualize import plot_sample, plot_waterfall, save_figure
 
@@ -34,8 +34,10 @@ def _save_plot(fig: Figure, path: Path) -> None:
 def save_class_preview(dataset: ClsDataset, path: Path, per_class: int = 4) -> None:
     """Preview the first few original images for each class."""
     by_class: dict[int, list[int]] = {}
-    for i, label in enumerate(dataset.labels):
-        group = by_class.setdefault(label, [])
+    for i, (_, tgt) in enumerate(dataset.items):
+        if not isinstance(tgt, ClsTgt):
+            raise TypeError(f"Expected ClsTgt, got {type(tgt).__name__}")
+        group = by_class.setdefault(int(tgt.label.item()), [])
         if len(group) < per_class:
             group.append(i)
     indices = [i for label in sorted(by_class) for i in by_class[label]]
@@ -47,7 +49,7 @@ def save_sample_preview(
     dataset: ImageDataset, path: Path, *, limit: int = 9, columns: int = 3
 ) -> None:
     """Save a preview of the first annotated samples before augmentation."""
-    indices = range(min(limit, len(dataset)))
+    indices = range(min(limit, len(dataset.items)))
     _save_plot(plot_waterfall(dataset, indices=indices, columns=columns), path)
 
 

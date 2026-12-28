@@ -1,160 +1,131 @@
-"""Load a task YAML and pair images with annotations using their relative paths."""
+"""Pair dataset files and load original images and annotations.
 
-import os
+author: Ale
+date: 2026-12-28
+"""
+
+from collections.abc import Sequence
 from pathlib import Path
-from random import Random
 
-from src.common.json import read_json
-from src.common.types import Annotation, DatasetConfig, PolygonMask
-from src.common.yaml import load_yaml_file
-from src.data.dataset import ClsDataset, DetDataset, ImageDataset, ImageFiles, KeypointDataset, SegDataset
-from src.data.labelme import (
-    PolygonMasks,
-    parse_cls_annotation,
-    parse_det_annotation,
-    parse_keypoint_annotation,
-    parse_polygons,
+from src.common.labelme import (
+    load_as_labelme,
+    parse_cls_ann,
+    parse_det_ann,
+    parse_keypoint_ann,
+    parse_sseg_ann,
 )
+from src.common.types import Ann, Smpl, SmplPth
+from src.common.utils import load_img, load_yaml
 
-__all__ = ["build_dataset", "discover_pairs", "load_dataset_config"]
+__all__ = ["discover_samples", "load_ann", "load_dataset_config", "load_sample", "load_samples"]
+
+_PARSERS = {
+    "cls": parse_cls_ann,
+    "det": parse_det_ann,
+    "keypoint": parse_keypoint_ann,
+    "sseg": parse_sseg_ann,
+}
 
 
-def load_dataset_config(path: str | Path) -> DatasetConfig:
-    """Resolve a relative root from the YAML file, independently of the working directory."""
+def load_dataset_config(path: str | Path) -> dict:
+    """按 YAML 所在目录解析相对根目录，建立双向类别映射。"""
     path = Path(path)
-    data = load_yaml_file(path)
+    config = load_yaml(path)
+    if not isinstance(config, dict) or not config:
+        raise ValueError(f"{path}: YAML 顶层必须为非空字典")
     for key in ("root", "images", "annotations"):
-        if not isinstance(data.get(key), str) or not data[key].strip():
-            raise ValueError(f"{path} requires a nonempty {key} path")
-        data[key] = Path(data[key])
-    data["root"] = (path.parent / data["root"]).resolve()
-    for key in ("subdirs", "image_extensions", "ignore", "positive_labels"):
-        if key not in data or (key == "subdirs" and data[key] is None):
-            continue
-        values = data[key]
-        if not isinstance(values, list) or not all(isinstance(x, str) and x.strip() for x in values):
-            raise ValueError(f"{key} must be a list of nonempty strings")
-        data[key] = tuple(values)
-    return DatasetConfig(**data)
+        if not isinstance(config.get(key), str) or not config[key].strip():
+            raise ValueError(f"{path}: 缺少有效路径 {key}")
+    config["root"] = (path.parent / config["root"]).resolve()
+    if config.get("task") == "seg":
+        config["task"] = "sseg"
+    if config.get("task") not in _PARSERS:
+        raise ValueError(f"{path}: 不支持的 task: {config.get('task')}")
+    task = config["task"]
+    source = config.get("label_source", "flags" if task == "cls" else "shapes")
+    if source != "shapes" and not (task == "cls" and source == "flags"):
+        raise ValueError(f"{path}: {task} 不支持 label_source={source}")
+    kind = {"det": "rectangle", "keypoint": "point"}.get(task, "polygon")
+    if source == "shapes" and config.get("shape_type", kind) != kind:
+        raise ValueError(f"{path}: {task} 的 shape_type 应为 {kind}")
+    if config.get("annotation_format", "labelme") != "labelme":
+        raise ValueError(f"{path}: 目前仅支持 Labelme")
+    raw = config.get("classes")
+    if not isinstance(raw, dict) or not raw or not all(str(i).isdecimal() for i in raw):
+        raise ValueError(f"{path}: classes 必须为类别 ID 到名称的映射")
+    classes = {int(i): name for i, name in raw.items()}
+    if set(classes) != set(range(len(raw))) or not all(isinstance(v, str) and v.strip() for v in classes.values()):
+        raise ValueError(f"{path}: classes 应从 0 连续编号且名称非空")
+    config["classes"] = dict(sorted(classes.items()))
+    config["class_ids"] = {name: i for i, name in classes.items()}
+    if len(config["class_ids"]) != len(classes):
+        raise ValueError(f"{path}: classes 名称重复")
+    if config.get("positive_labels") and 1 not in classes:
+        raise ValueError(f"{path}: positive_labels 需要类别 1")
+    return config
 
 
-def _files(folder: Path, recursive: bool, extensions: set[str]) -> list[Path]:
-    """Use directory entries to avoid a separate stat call for every OneDrive file."""
-    files = []
-    with os.scandir(folder) as entries:
-        for entry in entries:
-            if recursive and entry.is_dir(follow_symlinks=False):
-                files.extend(_files(Path(entry.path), True, extensions))
-            elif entry.is_file() and Path(entry.name).suffix.lower() in extensions:
-                files.append(Path(entry.path))
-    return files
-
-
-def discover_pairs(config: DatasetConfig) -> list[tuple[Path, Path]]:
-    """Return ordered absolute paths without decoding images or parsing annotations.
-
-    Flat mode reads only files directly under images. Subdirectory mode skips
-    those files and recursively scans all or selected directories instead.
-    """
-    images = config.root / config.images
-    annotations = config.root / config.annotations
-    for directory in (images, annotations):
+def discover_samples(config: dict) -> list[SmplPth]:
+    """按相对路径配对，保持跨子目录的稳定顺序，不解码文件。"""
+    images = config["root"] / config["images"]
+    annotations = config["root"] / config["annotations"]
+    extensions = {ext.lower() for ext in config.get("image_extensions", (".jpg", ".jpeg", ".png"))}
+    suffix = config.get("annotation_extension", ".json")
+    pattern = "**/*" if config.get("use_subdirs") else "*"
+    pairs: dict[str, SmplPth] = {}
+    for subdir in config.get("subdirs") or ["."]:
+        directory = images / subdir
         if not directory.is_dir():
             raise FileNotFoundError(directory)
-
-    if not config.use_subdirs:
-        folders = [images]
-    elif config.subdirs is None:
-        folders = sorted(p for p in images.iterdir() if p.is_dir())
-    else:
-        folders = [images / name for name in config.subdirs]
-        for folder in folders:
-            if not folder.is_dir():
-                raise FileNotFoundError(folder)
-            if not folder.resolve().is_relative_to(images.resolve()):
-                raise ValueError(f"Selected folder is outside the images directory: {folder}")
-
-    extensions = {ext.lower() for ext in config.image_extensions}
-    pairs = []
-    seen = set()
-    for folder in folders:
-        for image in sorted(_files(folder, config.use_subdirs, extensions)):
-            relative = image.relative_to(images).with_suffix(config.annotation_extension)
-            if relative in seen:
-                raise ValueError(f"Ambiguous image or overlapping subdirectories: {relative}")
-            seen.add(relative)
-            pairs.append((image, annotations / relative))
+        for image in directory.glob(pattern):
+            if image.suffix.lower() not in extensions or not image.is_file():
+                continue
+            relative = image.relative_to(images)
+            sample_id = relative.with_suffix("").as_posix()
+            if sample_id in pairs:
+                raise ValueError(f"重复样本 ID: {sample_id}")
+            annotation = annotations / relative.with_suffix(suffix)
+            if not annotation.is_file():
+                raise FileNotFoundError(annotation)
+            pairs[sample_id] = SmplPth(sample_id, image, annotation)
     if not pairs:
-        raise ValueError(f"No images matched the configured directories under {images}")
-
-    roots = [annotations / name for name in config.subdirs] if config.subdirs else [annotations]
-    annotation_extensions = {config.annotation_extension.lower()}
-    missing = seen.difference(
-        p.relative_to(annotations)
-        for root in roots
-        for p in _files(root, config.use_subdirs, annotation_extensions)
-    )
-    if missing:
-        raise FileNotFoundError(f"{len(missing)} missing annotations, e.g. {annotations / min(missing)}")
-    return pairs
+        raise ValueError(f"{images}: 未找到图像")
+    return [pairs[key] for key in sorted(pairs)]
 
 
-def build_dataset(
-    yaml_path: str | Path | DatasetConfig,
-    *,
-    max_samples: int | None = None,
-    seed: int = 6666,
-) -> ImageDataset:
-    """Build a lazy image dataset. The limit counts accepted samples before splitting.
+def _read_annotation(path: str | Path, config: dict) -> tuple[Ann | None, dict]:
+    # 连同元数据一起返回，核对图像尺寸时无需再次读取 JSON。
+    try:
+        data = load_as_labelme(path)
+        return _PARSERS[config["task"]](data, config), data
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"{path}: {exc}") from exc
 
-    A finite limit visits pairs in reproducibly shuffled order and stops parsing
-    as soon as enough annotations pass the filters. None keeps directory order.
-    """
-    if max_samples is not None and (type(max_samples) is not int or max_samples <= 0):
-        raise ValueError("max_samples must be a positive integer or None")
-    config = yaml_path if isinstance(yaml_path, DatasetConfig) else load_dataset_config(yaml_path)
-    pairs = discover_pairs(config)
-    if max_samples is not None:
-        Random(seed).shuffle(pairs)
 
-    dataset_type, parse = {
-        "cls": (ClsDataset, parse_cls_annotation),
-        "det": (DetDataset, parse_det_annotation),
-        "keypoint": (KeypointDataset, parse_keypoint_annotation),
-        "seg": (SegDataset, parse_polygons),
-    }[config.task]
-    images: list[Path] = []
-    paths: list[Path] = []
-    annotations: list[Annotation] = []
-    polygons: list[PolygonMask] = []
-    for image, path in pairs:
-        try:
-            data = read_json(path)
-            if not isinstance(data, dict):
-                raise ValueError("Expected a Labelme object")
-            ann = parse(data, config)
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError(f"Invalid annotation {path}: {exc}") from exc
-        if ann is None:
-            continue
-        if isinstance(ann, PolygonMask):
-            polygons.append(ann)
-        else:
-            annotations.append(ann)
-        images.append(image)
-        paths.append(path)
-        if len(images) == max_samples:
-            break
-    if not images:
-        raise ValueError(f"No valid samples for {config.name} under {config.root}")
+def load_ann(path: str | Path, config: dict) -> Ann | None:
+    """读取任务标注，仅在命中过滤条件时返回 None。"""
+    ann, _ = _read_annotation(path, config)
+    return ann
 
-    dataset = dataset_type(ImageFiles(images), PolygonMasks(polygons) if polygons else annotations)
-    if isinstance(dataset, SegDataset):
-        dataset.ignore_index = config.ignore_index
-    dataset.name = config.name
-    dataset.classes = config.class_names
-    image_root = config.root / config.images
-    dataset.sample_ids = tuple(p.relative_to(image_root).with_suffix("").as_posix() for p in images)
-    dataset.image_paths = tuple(p.relative_to(config.root).as_posix() for p in images)
-    dataset.annotation_paths = tuple(p.relative_to(config.root).as_posix() for p in paths)
-    return dataset
+
+def load_sample(path: SmplPth, config: dict) -> Smpl | None:
+    """先过滤标注，再解码图像并核对尺寸。"""
+    try:
+        ann, data = _read_annotation(path.anno_path, config)
+    except ValueError as exc:
+        raise ValueError(f"{path.id}: {exc}") from exc
+    if ann is None:
+        return None
+    img = load_img(path.img_path)
+    height, width = img.data.shape[-2:]
+    if data.get("imageHeight", height) != height or data.get("imageWidth", width) != width:
+        raise ValueError(f"{path.id}: {path.anno_path} 标注尺寸与图像 {width}×{height} 不符")
+    return Smpl(path.id, img, ann)
+
+
+def load_samples(paths: Sequence[SmplPth], config: dict) -> list[Smpl]:
+    """按输入顺序保留有效样本及其原始 ID。"""
+    samples = [sample for path in paths if (sample := load_sample(path, config)) is not None]
+    if not samples:
+        raise ValueError("没有有效样本")
+    return samples

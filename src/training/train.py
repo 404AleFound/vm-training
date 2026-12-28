@@ -11,7 +11,7 @@ from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler, ReduceLROnPlateau
 
 from src.common.json import write_json
-from src.common.logger import get_logger
+from src.common.logging import get_logger
 from src.common.types import (
     BatchResult,
     BatchStep,
