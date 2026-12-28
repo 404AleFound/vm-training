@@ -19,6 +19,8 @@ from src.algorithm.unet import UNet
 from src.common.types import ClsPred, SSegPred
 from src.training.loss import ClsLoss, SegLoss
 
+SEGMENTATION_MODELS = (BiSeNetV2, DeepLabV3Plus, PIDNet, SegFormer, UNet)
+
 
 class ModelTests(unittest.TestCase):
     def test_classification(self) -> None:
@@ -37,13 +39,29 @@ class ModelTests(unittest.TestCase):
         images = torch.randn(2, 3, 64, 64)
         targets = torch.randint(2, (2, 64, 64))
         targets[0, 0] = 255
-        for cls in (BiSeNetV2, DeepLabV3Plus, PIDNet, SegFormer, UNet):
+        for cls in SEGMENTATION_MODELS:
             with self.subTest(model=cls.__name__):
                 model = cls()
                 outputs = model(images)
+                self.assertEqual(outputs.shape, (2, model.num_classes, 64, 64))
                 loss = SegLoss.CrossEntropy(ignore_index=255)(outputs, targets)
                 torch.testing.assert_close(loss, F.cross_entropy(outputs, targets, ignore_index=255))
                 loss.backward()
+                for name, param in model.named_parameters():
+                    if param.requires_grad:
+                        self.assertIsNotNone(param.grad, name)
                 preds = model.postprocess(outputs)
                 self.assertIsInstance(preds[0], SSegPred)
                 torch.testing.assert_close(torch.stack([p.mask for p in preds]), outputs.argmax(1))
+
+    @torch.inference_mode()
+    def test_segmentation_odd_image_size(self) -> None:
+        images = torch.randn(1, 3, 65, 97)
+        for cls in SEGMENTATION_MODELS:
+            with self.subTest(model=cls.__name__):
+                model = cls().eval()
+                outputs = model(images)
+                self.assertEqual(outputs.shape, (1, 2, 65, 97))
+                (pred,) = model.postprocess(outputs)
+                self.assertIsNone(pred.scores)
+                torch.testing.assert_close(pred.mask, outputs[0].argmax(0))
