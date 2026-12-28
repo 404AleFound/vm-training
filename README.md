@@ -1,4 +1,4 @@
-配置环境：
+# 环境配置
 
 ```
 conda create -n vm-training python=3.10 -y
