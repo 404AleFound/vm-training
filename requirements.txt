@@ -1,9 +1,14 @@
-# VM Training · Windows x64 · CPython 3.11 · NVIDIA CUDA 12.1
-# 由同目录的 environment.yml 引用。按功能固定直接依赖，间接依赖由 pip 解析。
+# VM Training
 
-# PyTorch 与 torchvision 的 CUDA 12.1 构建
-torch @ https://download.pytorch.org/whl/cu121/torch-2.1.0%2Bcu121-cp311-cp311-win_amd64.whl#sha256=3b7c6dd1ab12a9c70b29bf1ea34fcf2c519233c58c619c1a553d328955c8a602
-torchvision @ https://download-r2.pytorch.org/whl/cu121/torchvision-0.16.0%2Bcu121-cp311-cp311-win_amd64.whl#sha256=09dea0b374be56df4ae148e83221f172a8a6c999475e9483037ab6efa3cd6b80
+# Windows / Linux x64 训练 · CUDA 12.1
+--find-links https://download.pytorch.org/whl/cu121/torch/
+--find-links https://download.pytorch.org/whl/cu121/torchvision/
+torch==2.5.1+cu121 ; sys_platform != "darwin"
+torchvision==0.20.1+cu121 ; sys_platform != "darwin"
+
+# macOS 开发 · Apple Silicon 使用原生 PyTorch 构建
+torch>=2.1 ; sys_platform == "darwin"
+torchvision>=0.16 ; sys_platform == "darwin"
 
 # 图像处理、数据集划分、指标统计与绘图
 PyYAML==6.0.5
@@ -14,7 +19,6 @@ scipy==1.17.1
 scikit-learn==1.9.1
 matplotlib==3.11.2
 tqdm==4.70.1
-
 
 # VS Code Notebook 内核、交互进度条和模型结构预览
 ipykernel==7.4.0
