@@ -9,16 +9,16 @@ from pathlib import Path
 import torch
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import CosineAnnealingLR
-from torchvision.models import resnet18
 from torchvision.transforms import v2
 
+from src.algorithm.resnet18 import ResNet18
 from src.common.logging import setup_logging, shutdown_logging
 from src.data.augment import cls_augment, preprocess
 from src.data.builder import discover_samples, load_dataset_config, load_samples
 from src.data.dataset import ClsDataset, build_loaders
 from src.data.split import split_dataset
 from src.data.statistic import summarize_distribution
-from src.training import ClsLoss, evaluate, fit, load_checkpoint
+from src.training import ClsLoss, ClsMetrics, eval_one_epoch, fit
 from src.training.visualize import save_class_preview, save_classification_plots, save_training_curves
 
 
@@ -48,18 +48,19 @@ def main() -> None:
         generator=torch.Generator().manual_seed(seed),
     )
 
-    model = resnet18(weights=None, num_classes=len(dataset.classes)).to(device)
+    model = ResNet18(num_classes=len(dataset.classes)).to(device)
     criterion = ClsLoss.CrossEntropy().to(device)
     optimizer = AdamW(model.parameters(), lr=3e-4, weight_decay=1e-2)
     history = fit(
         model, train_loader, val_loader, optimizer, criterion, device,
+        metric_cls=ClsMetrics, monitor="macro_f1",
         epochs=epochs, output_dir=run_dir, scheduler=CosineAnnealingLR(optimizer, T_max=epochs),
     )
     save_training_curves(history, run_dir / "curves.png")
 
-    load_checkpoint(model, run_dir / "best.pt", device)
+    model.load_state_dict(torch.load(run_dir / "best.pt", map_location=device, weights_only=True))
     model.eval()
-    test = evaluate(model, test_loader, device, criterion)
+    test = eval_one_epoch(model, test_loader, criterion, device, metric_cls=ClsMetrics)
     logger.info("测试集 %s", test)
     (run_dir / "test.json").write_text(json.dumps(asdict(test), indent=2), encoding="utf-8")
     with torch.inference_mode():

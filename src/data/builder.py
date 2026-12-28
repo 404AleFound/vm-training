@@ -33,35 +33,49 @@ def load_dataset_config(path: str | Path) -> dict:
     config = load_yaml(path)
     if not isinstance(config, dict) or not config:
         raise ValueError(f"{path}: YAML 顶层必须为非空字典")
+
     for key in ("root", "images", "annotations"):
-        if not isinstance(config.get(key), str) or not config[key].strip():
+        value = config.get(key)
+        if not isinstance(value, str) or not value.strip():
             raise ValueError(f"{path}: 缺少有效路径 {key}")
     config["root"] = (path.parent / config["root"]).resolve()
-    if config.get("task") == "seg":
-        config["task"] = "sseg"
-    if config.get("task") not in _PARSERS:
-        raise ValueError(f"{path}: 不支持的 task: {config.get('task')}")
-    task = config["task"]
-    source = config.get("label_source", "flags" if task == "cls" else "shapes")
-    if source != "shapes" and not (task == "cls" and source == "flags"):
+
+    task = config.get("task")
+    if task == "seg":
+        task = "sseg"
+    if task not in _PARSERS:
+        raise ValueError(f"{path}: 不支持的 task: {task}")
+    config["task"] = task
+
+    allowed_sources = ("flags", "shapes") if task == "cls" else ("shapes",)
+    source = config.get("label_source", allowed_sources[0])
+    if source not in allowed_sources:
         raise ValueError(f"{path}: {task} 不支持 label_source={source}")
-    kind = {"det": "rectangle", "keypoint": "point"}.get(task, "polygon")
-    if source == "shapes" and config.get("shape_type", kind) != kind:
-        raise ValueError(f"{path}: {task} 的 shape_type 应为 {kind}")
+    if source == "shapes":
+        shape_type = {"det": "rectangle", "keypoint": "point"}.get(task, "polygon")
+        if config.get("shape_type", shape_type) != shape_type:
+            raise ValueError(f"{path}: {task} 的 shape_type 应为 {shape_type}")
     if config.get("annotation_format", "labelme") != "labelme":
         raise ValueError(f"{path}: 目前仅支持 Labelme")
-    raw = config.get("classes")
-    if not isinstance(raw, dict) or not raw or not all(str(i).isdecimal() for i in raw):
+
+    raw_classes = config.get("classes")
+    if not isinstance(raw_classes, dict) or not raw_classes or not all(str(i).isdecimal() for i in raw_classes):
         raise ValueError(f"{path}: classes 必须为类别 ID 到名称的映射")
-    classes = {int(i): name for i, name in raw.items()}
-    if set(classes) != set(range(len(raw))) or not all(isinstance(v, str) and v.strip() for v in classes.values()):
+
+    classes = {int(i): name for i, name in raw_classes.items()}
+    valid_ids = set(classes) == set(range(len(raw_classes)))
+    valid_names = all(isinstance(name, str) and name.strip() for name in classes.values())
+    if not valid_ids or not valid_names:
         raise ValueError(f"{path}: classes 应从 0 连续编号且名称非空")
-    config["classes"] = dict(sorted(classes.items()))
-    config["class_ids"] = {name: i for i, name in classes.items()}
-    if len(config["class_ids"]) != len(classes):
+
+    class_ids = {name: i for i, name in classes.items()}
+    if len(class_ids) != len(classes):
         raise ValueError(f"{path}: classes 名称重复")
     if config.get("positive_labels") and 1 not in classes:
         raise ValueError(f"{path}: positive_labels 需要类别 1")
+
+    config["classes"] = dict(sorted(classes.items()))
+    config["class_ids"] = class_ids
     return config
 
 

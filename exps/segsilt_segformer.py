@@ -3,6 +3,7 @@
 import json
 from dataclasses import asdict
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 import torch
@@ -17,7 +18,7 @@ from src.data.augment import preprocess, seg_augment
 from src.data.builder import discover_samples, load_dataset_config, load_samples
 from src.data.dataset import SSegDataset, build_loaders
 from src.data.split import split_dataset
-from src.training import SegLoss, evaluate, fit, load_checkpoint
+from src.training import SegLoss, SSegMetrics, eval_one_epoch, fit
 from src.training.visualize import save_sample_preview, save_segmentation_plots, save_training_curves
 
 
@@ -42,17 +43,19 @@ def main() -> None:
 
     model = SegFormer().to(device)
     criterion = SegLoss.CrossEntropy(ignore_index=ignore_index).to(device)
+    metric_cls = partial(SSegMetrics, model.num_classes, ignore_index)
     optimizer = AdamW(model.parameters(), lr=1e-3, weight_decay=1e-2)
     scheduler = CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-5)
     history = fit(
         model, train_loader, val_loader, optimizer, criterion, device,
-        epochs=epochs, output_dir=run_dir, scheduler=scheduler, patience=20, ignore_index=ignore_index,
+        epochs=epochs, output_dir=run_dir, scheduler=scheduler, patience=20,
+        metric_cls=metric_cls, monitor="foreground_iou",
     )
     save_training_curves(history, run_dir / "segmentation_training.png")
 
-    load_checkpoint(model, run_dir / "best.pt", device)
+    model.load_state_dict(torch.load(run_dir / "best.pt", map_location=device, weights_only=True))
     model.eval()
-    test = evaluate(model, test_loader, device, criterion, ignore_index=ignore_index)
+    test = eval_one_epoch(model, test_loader, criterion, device, metric_cls=metric_cls)
     logger.info("测试集 %s", test)
     (run_dir / "test.json").write_text(json.dumps(asdict(test), indent=2), encoding="utf-8")
     assert isinstance(test.metrics, SSegMtrcs)

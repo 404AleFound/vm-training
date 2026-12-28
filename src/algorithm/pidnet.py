@@ -5,8 +5,12 @@ from mmseg.models.decode_heads import pid_head
 from torch import Tensor, nn
 from torch.nn.functional import interpolate, pad
 
+from src.common.types import SSegPred
+
 
 class PIDNet(nn.Module):
+    num_classes = 2
+
     def __init__(self) -> None:
         super().__init__()
 
@@ -19,7 +23,7 @@ class PIDNet(nn.Module):
             align_corners=False,
         )
         self.decode_head = pid_head.BasePIDHead(in_channels=128, channels=128)
-        self.classifier = nn.Conv2d(128, 2, kernel_size=1)
+        self.classifier = nn.Conv2d(128, self.num_classes, kernel_size=1)
 
         self.backbone.init_weights()
         if self.decode_head.init_cfg is not None:
@@ -37,3 +41,6 @@ class PIDNet(nn.Module):
         logits = self.decode_head(features, self.classifier)
         logits = interpolate(logits, size=x.shape[-2:], mode="bilinear", align_corners=True)
         return logits[..., :height, :width]
+
+    def postprocess(self, outputs: Tensor) -> list[SSegPred]:
+        return [SSegPred(mask) for mask in outputs.argmax(dim=1)]

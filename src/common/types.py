@@ -177,6 +177,7 @@ class KeypointTgt(Tgt):
 class ClsPred(Pred):
     label: Tensor                                   # 预测类别，int64 标量
     score: Tensor                                   # 类别置信度，float32 标量
+    scores: Tensor                                  # 全部类别概率，float32 [C]
 
 
 @dataclass(frozen=True)
@@ -213,9 +214,11 @@ class TrnBtchRec:
 
 @dataclass
 class EvlBtchRec:
-    predictions: Tensor | Sequence[Pred]            # 无梯度的 logits 或逐图预测
-    targets: Tensor | Sequence[Tgt]                 # 批次张量或逐图目标
+    loss: float                                     # 当前批次平均损失，无梯度
+    predictions: Sequence[Pred]                     # 后处理后的逐图预测
+    targets: Sequence[Tgt]                          # 同序逐图目标
     batch_size: int                                 # 实际图像数
+    num_classes: int | None = None                  # 分割必填，来自 logits 通道数
 
 
 @dataclass(frozen=True)
@@ -223,6 +226,7 @@ class TrnEpSmry:
     epoch: int                                      # 轮次，从 1 开始
     lr: float                                       # 轮初首个参数组的学习率
     loss: float                                     # 按样本数加权的平均损失
+    step_losses: list[float]                        # 每个 Step 的损失
     num_samples: int
     num_batches: int
 

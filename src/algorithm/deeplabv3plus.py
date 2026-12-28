@@ -4,8 +4,12 @@ from mmseg import models as mmseg
 from torch import Tensor, nn
 from torch.nn.functional import interpolate
 
+from src.common.types import SSegPred
+
 
 class DeepLabV3Plus(nn.Module):
+    num_classes = 2
+
     def __init__(self) -> None:
         super().__init__()
 
@@ -22,7 +26,7 @@ class DeepLabV3Plus(nn.Module):
             dilations=(1, 12, 24, 36),
             c1_in_channels=64,
             c1_channels=12,
-            num_classes=2,
+            num_classes=self.num_classes,
             norm_cfg={"type": "GN", "num_groups": 4},
         )
 
@@ -32,3 +36,6 @@ class DeepLabV3Plus(nn.Module):
     def forward(self, x: Tensor) -> Tensor:
         logits = self.decode_head(self.backbone(x))
         return interpolate(logits, size=x.shape[-2:], mode="bilinear", align_corners=False)
+
+    def postprocess(self, outputs: Tensor) -> list[SSegPred]:
+        return [SSegPred(mask) for mask in outputs.argmax(dim=1)]
