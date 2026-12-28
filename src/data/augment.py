@@ -39,6 +39,6 @@ seg_augment = v2.Compose([
         ),
     ], p=0.6),
     v2.RandomApply([
-        v2.RandomRotation(5, interpolation=v2.InterpolationMode.BILINEAR),
+        v2.RandomRotation(degrees=(-5, 5), interpolation=v2.InterpolationMode.BILINEAR),
     ], p=0.2),
 ])
