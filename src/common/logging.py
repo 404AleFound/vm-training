@@ -11,7 +11,7 @@ from pathlib import Path
 
 _TIMESTAMP = re.compile(r"\d{8}-\d{6}-\d{6}")
 _logger = logging.getLogger("vm_training")  # 项目专用日志记录器
-_logger.propagate = False                  # 禁止向根记录器传播
+_logger.propagate = False  # 禁止向根记录器传播
 
 
 def setup_logging(
@@ -51,13 +51,17 @@ def shutdown_logging() -> None:
         handler.close()
 
 
-def clean_logs(experiment_dir: str | Path, finish_marker: str, *legacy_markers: str) -> None:
+def clean_logs(
+    experiment_dir: str | Path, finish_marker: str, *legacy_markers: str
+) -> None:
     """删除 run.log 中既无当前结束标记也无历史标记的时间戳目录。"""
     markers = {finish_marker, *legacy_markers}
     for path in Path(experiment_dir).glob("*/run.log"):
         if not _TIMESTAMP.fullmatch(path.parent.name):
             continue
         with path.open(encoding="utf-8") as stream:
-            finished = any(line.rstrip().split(" | ", 2)[-1] in markers for line in stream)
+            finished = any(
+                line.rstrip().split(" | ", 2)[-1] in markers for line in stream
+            )
         if not finished:
             shutil.rmtree(path.parent)

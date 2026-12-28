@@ -28,7 +28,9 @@ class _SoftmaxFocal(_NamedLoss):
         self.gamma = gamma
 
     def _loss(self, output: Tensor, target: Tensor, ignore_index: int = -100) -> Tensor:
-        ce = F.cross_entropy(output, target, ignore_index=ignore_index, reduction="none")
+        ce = F.cross_entropy(
+            output, target, ignore_index=ignore_index, reduction="none"
+        )
         error = (-torch.expm1(-ce)).clamp_min(torch.finfo(ce.dtype).tiny)
         return error.pow(self.gamma) * ce
 
@@ -102,7 +104,9 @@ class ClsLoss:
 
 
 class _OverlapLoss(_NamedLoss):
-    def __init__(self, include_background: bool = False, ignore_index: int = -100) -> None:
+    def __init__(
+        self, include_background: bool = False, ignore_index: int = -100
+    ) -> None:
         super().__init__()
         self.include_background = include_background
         self.ignore_index = ignore_index
@@ -115,7 +119,9 @@ class _OverlapLoss(_NamedLoss):
         if output.dtype in (torch.float16, torch.bfloat16):
             output = output.float()
         valid = target.ne(self.ignore_index).unsqueeze(1)
-        labels = torch.zeros_like(output).scatter_(1, target.unsqueeze(1).masked_fill(~valid, 0), 1)
+        labels = torch.zeros_like(output).scatter_(
+            1, target.unsqueeze(1).masked_fill(~valid, 0), 1
+        )
         start = 0 if self.include_background else 1
         probabilities = output.softmax(dim=1)[:, start:] * valid
         labels = labels[:, start:] * valid
@@ -141,16 +147,24 @@ class SegLoss:
         0.6931
         """
 
-        def __init__(self, weight: Tensor | None = None, ignore_index: int = -100) -> None:
+        def __init__(
+            self, weight: Tensor | None = None, ignore_index: int = -100
+        ) -> None:
             super().__init__(weight)
             self.ignore_index = ignore_index
 
         def forward(self, output: Tensor, target: Tensor) -> Tensor:
             total = F.cross_entropy(
-                output, target, weight=self.weight, ignore_index=self.ignore_index, reduction="sum"
+                output,
+                target,
+                weight=self.weight,
+                ignore_index=self.ignore_index,
+                reduction="sum",
             )
             valid = target != self.ignore_index
-            count = valid.sum() if self.weight is None else self.weight[target[valid]].sum()
+            count = (
+                valid.sum() if self.weight is None else self.weight[target[valid]].sum()
+            )
             # A fully ignored mask must yield a differentiable zero, not NaN.
             return total / count.masked_fill(count == 0, 1)
 
@@ -282,7 +296,11 @@ class DetLoss:
 
         def forward(self, output: Tensor, target: Tensor) -> Tensor:
             return ops.sigmoid_focal_loss(
-                output, target.to(output.dtype), alpha=self.alpha, gamma=self.gamma, reduction="mean"
+                output,
+                target.to(output.dtype),
+                alpha=self.alpha,
+                gamma=self.gamma,
+                reduction="mean",
             )
 
 

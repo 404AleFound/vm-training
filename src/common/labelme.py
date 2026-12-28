@@ -4,7 +4,6 @@ author: Ale
 date: 2026-12-28
 """
 
-
 from math import isfinite
 from pathlib import Path
 
@@ -27,7 +26,9 @@ def load_as_labelme(path: str | Path) -> dict:
         raise ValueError("缺少 Labelme flags 或 shapes")
 
     flags = data.get("flags", {})
-    if not isinstance(flags, dict) or not all(isinstance(value, bool) for value in flags.values()):
+    if not isinstance(flags, dict) or not all(
+        isinstance(value, bool) for value in flags.values()
+    ):
         raise ValueError("flags 必须是布尔标志字典")
 
     shapes = data.get("shapes", [])
@@ -87,7 +88,9 @@ def parse_det_ann(data: dict, config: dict) -> DetAnn | None:
         if a.x == b.x or a.y == b.y:
             raise ValueError(f"{name}: 边界框面积为零")
         labels.append(config["class_ids"][name])
-        boxes.append(BBox(Pt(min(a.x, b.x), min(a.y, b.y)), Pt(max(a.x, b.x), max(a.y, b.y))))
+        boxes.append(
+            BBox(Pt(min(a.x, b.x), min(a.y, b.y)), Pt(max(a.x, b.x), max(a.y, b.y)))
+        )
     if not boxes and config.get("skip_empty"):
         return None
     return DetAnn(labels, boxes)
@@ -119,7 +122,11 @@ def parse_sseg_ann(data: dict, config: dict) -> SSegAnn | None:
         if name in config.get("ignore", ()):
             ignored.append(polygon)
             continue
-        label = 1 if name in config.get("positive_labels", ()) else config["class_ids"][name]
+        label = (
+            1
+            if name in config.get("positive_labels", ())
+            else config["class_ids"][name]
+        )
         labels.append(label)
         polygons.append(polygon)
     if not polygons and config.get("skip_empty"):

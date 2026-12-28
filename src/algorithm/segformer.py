@@ -16,7 +16,9 @@ class _MixBlock(nn.Module):
         super().__init__()
         self.norm1 = nn.LayerNorm(dim, eps=1e-6)
         self.attention = nn.MultiheadAttention(dim, heads, batch_first=True)
-        self.reduce = nn.Conv2d(dim, dim, reduction, stride=reduction) if reduction > 1 else None
+        self.reduce = (
+            nn.Conv2d(dim, dim, reduction, stride=reduction) if reduction > 1 else None
+        )
         self.norm_kv = nn.LayerNorm(dim, eps=1e-6) if reduction > 1 else nn.Identity()
         self.norm2 = nn.LayerNorm(dim, eps=1e-6)
         self.ffn = nn.Sequential(
@@ -47,13 +49,16 @@ class _MixBlock(nn.Module):
 
 
 class _Stage(nn.Module):
-    def __init__(self, cin: int, dim: int, heads: int, reduction: int, index: int) -> None:
+    def __init__(
+        self, cin: int, dim: int, heads: int, reduction: int, index: int
+    ) -> None:
         super().__init__()
         kernel, stride = (7, 4) if index == 0 else (3, 2)
         self.patch = nn.Conv2d(cin, dim, kernel, stride=stride, padding=kernel // 2)
         self.norm_in = nn.LayerNorm(dim, eps=1e-6)
         self.blocks = nn.ModuleList(
-            _MixBlock(dim, heads, reduction, drop_path=0.1 * (2 * index + i) / 7) for i in range(2)
+            _MixBlock(dim, heads, reduction, drop_path=0.1 * (2 * index + i) / 7)
+            for i in range(2)
         )
         self.norm_out = nn.LayerNorm(dim, eps=1e-6)
 
@@ -63,7 +68,11 @@ class _Stage(nn.Module):
         tokens = self.norm_in(x.flatten(2).transpose(1, 2))
         for block in self.blocks:
             tokens = block(tokens, height, width)
-        return self.norm_out(tokens).transpose(1, 2).reshape(batch, channels, height, width)
+        return (
+            self.norm_out(tokens)
+            .transpose(1, 2)
+            .reshape(batch, channels, height, width)
+        )
 
 
 class SegFormer(nn.Module):
@@ -71,13 +80,17 @@ class SegFormer(nn.Module):
 
     def __init__(self) -> None:
         super().__init__()
-        self.stages = nn.ModuleList([
-            _Stage(3, 32, heads=1, reduction=8, index=0),
-            _Stage(32, 64, heads=2, reduction=4, index=1),
-            _Stage(64, 160, heads=5, reduction=2, index=2),
-            _Stage(160, 256, heads=8, reduction=1, index=3),
-        ])
-        self.projections = nn.ModuleList(nn.Conv2d(c, 256, 1) for c in (32, 64, 160, 256))
+        self.stages = nn.ModuleList(
+            [
+                _Stage(3, 32, heads=1, reduction=8, index=0),
+                _Stage(32, 64, heads=2, reduction=4, index=1),
+                _Stage(64, 160, heads=5, reduction=2, index=2),
+                _Stage(160, 256, heads=8, reduction=1, index=3),
+            ]
+        )
+        self.projections = nn.ModuleList(
+            nn.Conv2d(c, 256, 1) for c in (32, 64, 160, 256)
+        )
         self.decoder = nn.Sequential(
             nn.Conv2d(4 * 256, 256, 1, bias=False),
             nn.BatchNorm2d(256),
@@ -93,7 +106,12 @@ class SegFormer(nn.Module):
             x = stage(x)
             feature = project(x)
             if features:
-                feature = F.interpolate(feature, size=features[0].shape[-2:], mode="bilinear", align_corners=False)
+                feature = F.interpolate(
+                    feature,
+                    size=features[0].shape[-2:],
+                    mode="bilinear",
+                    align_corners=False,
+                )
             features.append(feature)
         logits = self.decoder(torch.cat(features, dim=1))
         return F.interpolate(logits, size=size, mode="bilinear", align_corners=False)

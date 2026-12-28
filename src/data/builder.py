@@ -19,7 +19,13 @@ from src.common.labelme import (
 from src.common.types import Ann, Smpl, SmplPth
 from src.common.utils import load_img, load_yaml
 
-__all__ = ["discover_samples", "load_ann", "load_dataset_config", "load_sample", "load_samples"]
+__all__ = [
+    "discover_samples",
+    "load_ann",
+    "load_dataset_config",
+    "load_sample",
+    "load_samples",
+]
 
 _PARSERS = {
     "cls": parse_cls_ann,
@@ -61,12 +67,18 @@ def load_dataset_config(path: str | Path) -> dict:
         raise ValueError(f"{path}: 目前仅支持 Labelme")
 
     raw_classes = config.get("classes")
-    if not isinstance(raw_classes, dict) or not raw_classes or not all(str(i).isdecimal() for i in raw_classes):
+    if (
+        not isinstance(raw_classes, dict)
+        or not raw_classes
+        or not all(str(i).isdecimal() for i in raw_classes)
+    ):
         raise ValueError(f"{path}: classes 必须为类别 ID 到名称的映射")
 
     classes = {int(i): name for i, name in raw_classes.items()}
     valid_ids = set(classes) == set(range(len(raw_classes)))
-    valid_names = all(isinstance(name, str) and name.strip() for name in classes.values())
+    valid_names = all(
+        isinstance(name, str) and name.strip() for name in classes.values()
+    )
     if not valid_ids or not valid_names:
         raise ValueError(f"{path}: classes 应从 0 连续编号且名称非空")
 
@@ -85,7 +97,9 @@ def discover_samples(config: dict) -> list[SmplPth]:
     """按相对路径配对，保持跨子目录的稳定顺序，不解码文件。"""
     images = config["root"] / config["images"]
     annotations = config["root"] / config["annotations"]
-    extensions = {ext.lower() for ext in config.get("image_extensions", (".jpg", ".jpeg", ".png"))}
+    extensions = {
+        ext.lower() for ext in config.get("image_extensions", (".jpg", ".jpeg", ".png"))
+    }
     suffix = config.get("annotation_extension", ".json")
     pattern = "**/*" if config.get("use_subdirs") else "*"
     pairs: dict[str, SmplPth] = {}
@@ -134,8 +148,13 @@ def load_sample(path: SmplPth, config: dict) -> Smpl | None:
         return None
     img = load_img(path.img_path)
     height, width = img.data.shape[-2:]
-    if data.get("imageHeight", height) != height or data.get("imageWidth", width) != width:
-        raise ValueError(f"{path.id}: {path.anno_path} 标注尺寸与图像 {width}×{height} 不符")
+    if (
+        data.get("imageHeight", height) != height
+        or data.get("imageWidth", width) != width
+    ):
+        raise ValueError(
+            f"{path.id}: {path.anno_path} 标注尺寸与图像 {width}×{height} 不符"
+        )
     return Smpl(path.id, img, ann)
 
 
@@ -164,7 +183,13 @@ def load_samples(
             samples.append(sample)
         done = len(samples) == limit or index == total
         if logger is not None and (index % 50 == 0 or done):
-            logger.debug("Loading samples: %d/%d | checked=%d/%d", len(samples), limit, index, total)
+            logger.debug(
+                "Loading samples: %d/%d | checked=%d/%d",
+                len(samples),
+                limit,
+                index,
+                total,
+            )
         if done:
             break
     if not samples:

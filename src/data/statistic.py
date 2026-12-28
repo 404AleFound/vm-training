@@ -21,7 +21,8 @@ def class_distribution(labels: Iterable[int]) -> dict[int, tuple[int, float]]:
 
 
 def summarize_distribution(
-    datasets: Mapping[str, ClsDataset], logger: Logger,
+    datasets: Mapping[str, ClsDataset],
+    logger: Logger,
 ) -> dict[str, dict[int, tuple[int, float]]]:
     """从缓存目标统计子集类别分布，不触发增广。"""
     distribution = {}

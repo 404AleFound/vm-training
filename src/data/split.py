@@ -56,9 +56,16 @@ def split_dataset(
 
     indices = list(range(len(dataset)))
     if max_samples is not None and max_samples < len(indices):
-        indices = cast(list[int], resample(
-            indices, replace=False, n_samples=max_samples, random_state=seed, stratify=labels,
-        ))
+        indices = cast(
+            list[int],
+            resample(
+                indices,
+                replace=False,
+                n_samples=max_samples,
+                random_state=seed,
+                stratify=labels,
+            ),
+        )
 
     _, val_ratio, test_ratio = ratios
     held_ratio = val_ratio + test_ratio
@@ -66,16 +73,22 @@ def split_dataset(
     held_count = math.ceil(round(len(indices) * held_ratio, 10))
     test_count = math.ceil(round(held_count * test_ratio / held_ratio, 10))
     train, held = train_test_split(
-        indices, test_size=held_count, random_state=seed,
+        indices,
+        test_size=held_count,
+        random_state=seed,
         stratify=[labels[i] for i in indices] if labels is not None else None,
     )
     val, test = train_test_split(
-        held, test_size=test_count, random_state=seed,
+        held,
+        test_size=test_count,
+        random_state=seed,
         stratify=[labels[i] for i in held] if labels is not None else None,
     )
 
     parts: dict[str, _D] = {}
-    for name, selected in zip(("train", "val", "test"), (train, val, test), strict=True):
+    for name, selected in zip(
+        ("train", "val", "test"), (train, val, test), strict=True
+    ):
         if labels is not None and {labels[i] for i in selected} != set(labels):
             raise ValueError(f"{name} 无法覆盖全部分层类别，请调整样本上限或划分比例")
         part = copy(dataset)

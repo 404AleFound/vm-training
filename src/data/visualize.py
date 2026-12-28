@@ -17,10 +17,10 @@ from src.common.types import ClsTgt, DetTgt, ISegTgt, KeypointTgt, SSegTgt, Tgt
 from .dataset import ImageDataset
 
 __all__ = [
-    'plot_annotated_sample',
-    'plot_sample',
-    'plot_waterfall',
-    'save_figure',
+    "plot_annotated_sample",
+    "plot_sample",
+    "plot_waterfall",
+    "save_figure",
 ]
 
 
@@ -40,10 +40,18 @@ def _class_color(label_id: int) -> tuple[float, float, float]:
 # Annotation drawing
 # -----------------------------------------------------------------------------------------
 
+
 def _draw_cls_ann(ax: Axes, tgt: ClsTgt) -> None:
     """Draw the numeric label ID on the image."""
-    ax.text(0.02, 0.97, str(tgt.label.item()), transform=ax.transAxes, va="top", color="white",
-            bbox={"facecolor": "black", "alpha": 0.7, "edgecolor": "none"})
+    ax.text(
+        0.02,
+        0.97,
+        str(tgt.label.item()),
+        transform=ax.transAxes,
+        va="top",
+        color="white",
+        bbox={"facecolor": "black", "alpha": 0.7, "edgecolor": "none"},
+    )
 
 
 def _draw_det_ann(ax: Axes, boxes: Tensor, labels: Tensor) -> None:
@@ -51,10 +59,20 @@ def _draw_det_ann(ax: Axes, boxes: Tensor, labels: Tensor) -> None:
     for box, label in zip(boxes.tolist(), labels.tolist()):
         x1, y1, x2, y2 = box
         color = _class_color(label)
-        ax.add_patch(Rectangle((x1, y1), x2 - x1, y2 - y1, fill=False,
-                               edgecolor=color, linewidth=1.5))
-        ax.text(x1, y1, str(label), va="top", color="white", clip_on=True,
-                bbox={"facecolor": "black", "edgecolor": color, "pad": 1})
+        ax.add_patch(
+            Rectangle(
+                (x1, y1), x2 - x1, y2 - y1, fill=False, edgecolor=color, linewidth=1.5
+            )
+        )
+        ax.text(
+            x1,
+            y1,
+            str(label),
+            va="top",
+            color="white",
+            clip_on=True,
+            bbox={"facecolor": "black", "edgecolor": color, "pad": 1},
+        )
 
 
 def _draw_seg_ann(
@@ -66,7 +84,9 @@ def _draw_seg_ann(
     """Overlay foreground pixels and optional boxes, leaving ignored pixels clear."""
     if isinstance(tgt, SSegTgt):
         mask = tgt.mask.detach().cpu().numpy()
-        regions = ((int(k), mask == k) for k in np.unique(mask) if k not in (0, 255, -100))
+        regions = (
+            (int(k), mask == k) for k in np.unique(mask) if k not in (0, 255, -100)
+        )
     else:
         mask = tgt.masks.detach().cpu().numpy()
         regions = zip(tgt.labels.tolist(), mask)
@@ -79,7 +99,9 @@ def _draw_seg_ann(
         color = _class_color(label)
         overlay[region] = (*color, alpha)
         if min(height, width) > 1:
-            edge = ax.contour(region, levels=[0.5], colors=[color], linewidths=0.8, origin="lower")
+            edge = ax.contour(
+                region, levels=[0.5], colors=[color], linewidths=0.8, origin="lower"
+            )
             edge.set_path_effects([withStroke(linewidth=1.7, foreground="#102034aa")])
 
     ax.imshow(overlay, extent=(0, width, height, 0), interpolation="nearest")
@@ -90,6 +112,7 @@ def _draw_seg_ann(
 # -----------------------------------------------------------------------------------------
 # Sample visualization
 # -----------------------------------------------------------------------------------------
+
 
 def plot_sample(
     img: Tensor,
@@ -140,6 +163,7 @@ def plot_annotated_sample(
 # -----------------------------------------------------------------------------------------
 # Waterfall visualization
 # -----------------------------------------------------------------------------------------
+
 
 def plot_waterfall(
     dataset: ImageDataset,

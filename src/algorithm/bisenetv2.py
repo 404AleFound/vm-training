@@ -12,7 +12,12 @@ from src.common.types import SSegPred
 
 
 def _conv(
-    cin: int, cout: int, kernel: int = 3, stride: int = 1, groups: int = 1, act: bool = True
+    cin: int,
+    cout: int,
+    kernel: int = 3,
+    stride: int = 1,
+    groups: int = 1,
+    act: bool = True,
 ) -> nn.Sequential:
     layers: list[nn.Module] = [
         nn.Conv2d(cin, cout, kernel, stride, kernel // 2, groups=groups, bias=False),
@@ -96,7 +101,10 @@ class _BGA(nn.Module):
 
     def forward(self, detail: Tensor, semantic: Tensor) -> Tensor:
         # 两条门控路径分别在 1/8 和 1/32 分辨率上融合细节与语义。
-        high = self.detail_high(detail) * _resize(self.gate_high(semantic), detail).sigmoid()
+        high = (
+            self.detail_high(detail)
+            * _resize(self.gate_high(semantic), detail).sigmoid()
+        )
         low = self.detail_low(detail) * self.gate_low(semantic).sigmoid()
         return self.fuse(high + _resize(low, detail))
 
@@ -107,16 +115,25 @@ class BiSeNetV2(nn.Module):
     def __init__(self) -> None:
         super().__init__()
         self.detail = nn.Sequential(
-            _conv(3, 64, stride=2), _conv(64, 64),
-            _conv(64, 64, stride=2), _conv(64, 64), _conv(64, 64),
-            _conv(64, 128, stride=2), _conv(128, 128), _conv(128, 128),
+            _conv(3, 64, stride=2),
+            _conv(64, 64),
+            _conv(64, 64, stride=2),
+            _conv(64, 64),
+            _conv(64, 64),
+            _conv(64, 128, stride=2),
+            _conv(128, 128),
+            _conv(128, 128),
         )
         self.semantic = nn.Sequential(
             _Stem(),
-            _GatherExpansion(16, 32, 2), _GatherExpansion(32, 32),
-            _GatherExpansion(32, 64, 2), _GatherExpansion(64, 64),
+            _GatherExpansion(16, 32, 2),
+            _GatherExpansion(32, 32),
+            _GatherExpansion(32, 64, 2),
+            _GatherExpansion(64, 64),
             _GatherExpansion(64, 128, 2),
-            _GatherExpansion(128, 128), _GatherExpansion(128, 128), _GatherExpansion(128, 128),
+            _GatherExpansion(128, 128),
+            _GatherExpansion(128, 128),
+            _GatherExpansion(128, 128),
             _ContextEmbedding(),
         )
         self.bga = _BGA()

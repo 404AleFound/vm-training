@@ -48,7 +48,7 @@ def eval_one_epoch(
         loss=total_loss / count,
         metrics=metrics.compute(),
         num_samples=count,
-        num_batches=batches
+        num_batches=batches,
     )
 
 
@@ -118,12 +118,18 @@ def fit(
 
     for epoch in range(1, epochs + 1):
         # 一轮训练与验证
-        train = train_one_epoch(model, train_loader, optimizer, criterion, device, epoch=epoch)
-        val = eval_one_epoch(model, val_loader, criterion, device, metric_cls=metric_cls)
+        train = train_one_epoch(
+            model, train_loader, optimizer, criterion, device, epoch=epoch
+        )
+        val = eval_one_epoch(
+            model, val_loader, criterion, device, metric_cls=metric_cls
+        )
         score = getattr(val.metrics, monitor)
 
         # 判断训练结果是否异常
-        if val.loss is None or not all(map(math.isfinite, (train.loss, val.loss, score))):
+        if val.loss is None or not all(
+            map(math.isfinite, (train.loss, val.loss, score))
+        ):
             raise ValueError(f"Invalid loss or selection metric at epoch {epoch}")
 
         # 更新学习率
@@ -143,7 +149,13 @@ def fit(
         # 日志打印
         logger.info(
             "%d/%d | lr %.2e | train %.4f | val %.4f | score %.4f | best %d",
-            epoch, epochs, train.lr, train.loss, val.loss, score, best_epoch,
+            epoch,
+            epochs,
+            train.lr,
+            train.loss,
+            val.loss,
+            score,
+            best_epoch,
         )
 
         # 判断早停

@@ -281,7 +281,9 @@ class EvlBtchRec:
     predictions: Sequence[Pred]  # 后处理后的逐图预测
     targets: Sequence[Tgt]  # 同序逐图目标
     batch_size: int  # 实际图像数
-    num_classes: int | None = None  # 分割任务必填，即使当前 Batch 缺少某些类别也保持不变
+    num_classes: int | None = (
+        None  # 分割任务必填，即使当前 Batch 缺少某些类别也保持不变
+    )
 
 
 @dataclass(frozen=True)

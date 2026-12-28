@@ -50,11 +50,15 @@ def main() -> None:
     # -------------------- 1. 初始化实验环境 --------------------
     torch.manual_seed(SEED)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    run_dir = OUTPUT_DIR / datetime.now(timezone.utc).astimezone().strftime("%Y%m%d-%H%M%S-%f")
+    run_dir = OUTPUT_DIR / datetime.now(timezone.utc).astimezone().strftime(
+        "%Y%m%d-%H%M%S-%f"
+    )
     logger = setup_logging(run_dir / "run.log", level="DEBUG")
 
     try:
-        logger.info("[1/5] ResNet-18 | device=%s | seed=%d | output=%s", device, SEED, run_dir)
+        logger.info(
+            "[1/5] ResNet-18 | device=%s | seed=%d | output=%s", device, SEED, run_dir
+        )
 
         # -------------------- 2. 加载与划分数据集 --------------------
         logger.info("[2/5] Loading dataset from %s", DATASET_CONFIG)
@@ -66,13 +70,17 @@ def main() -> None:
         logger.info("Discovering image and annotation files...")
         paths = discover_samples(config)
         logger.info("Found %d sample pairs.", len(paths))
-        samples = load_samples(paths, config, max_samples=MAX_SAMPLES, seed=SEED, logger=logger)
+        samples = load_samples(
+            paths, config, max_samples=MAX_SAMPLES, seed=SEED, logger=logger
+        )
 
         logger.info("Building classification targets for %d samples...", len(samples))
         dataset = ClsDataset(samples)
         dataset.classes = classes
         if not any(tgt.label.item() == 0 for _, tgt in dataset.items):
-            raise ValueError("No verified NoSilt samples in the selection. Empty annotations are not negatives.")
+            raise ValueError(
+                "No verified NoSilt samples in the selection. Empty annotations are not negatives."
+            )
 
         logger.info("Splitting dataset...")
         splits = split_dataset(dataset, seed=SEED)
@@ -102,7 +110,12 @@ def main() -> None:
         scheduler = CosineAnnealingLR(optimizer, T_max=EPOCHS)
 
         history = fit(
-            model, train_loader, val_loader, optimizer, criterion, device,
+            model,
+            train_loader,
+            val_loader,
+            optimizer,
+            criterion,
+            device,
             epochs=EPOCHS,
             scheduler=scheduler,
             metric_cls=ClsMetrics,
@@ -113,33 +126,59 @@ def main() -> None:
 
         # -------------------- 4. 加载最佳权重并测试 --------------------
         logger.info("[4/5] Evaluating best.pt on the test set")
-        model.load_state_dict(torch.load(run_dir / "best.pt", map_location=device, weights_only=True))
-        test = eval_one_epoch(model, test_loader, criterion, device, metric_cls=ClsMetrics)
+        model.load_state_dict(
+            torch.load(run_dir / "best.pt", map_location=device, weights_only=True)
+        )
+        test = eval_one_epoch(
+            model, test_loader, criterion, device, metric_cls=ClsMetrics
+        )
         assert isinstance(test.metrics, ClsMtrcs)
         logger.info(
             "Test | loss=%.4f | accuracy=%.4f | macro F1=%.4f | ROC AUC=%.4f",
-            test.loss, test.metrics.accuracy, test.metrics.macro_f1, test.metrics.roc_auc,
+            test.loss,
+            test.metrics.accuracy,
+            test.metrics.macro_f1,
+            test.metrics.roc_auc,
         )
 
         # -------------------- 5. 导出测试指标与预测结果 --------------------
         logger.info("[5/5] Saving test metrics, plots and predictions")
-        (run_dir / "test.json").write_text(json.dumps(asdict(test), indent=2), encoding="utf-8")
+        (run_dir / "test.json").write_text(
+            json.dumps(asdict(test), indent=2), encoding="utf-8"
+        )
         scores = []
         with torch.inference_mode():
             for images, _ in test_loader:
                 outputs = model(images.to(device))
-                scores.append(torch.stack([pred.scores for pred in model.postprocess(outputs)]).cpu())
+                scores.append(
+                    torch.stack(
+                        [pred.scores for pred in model.postprocess(outputs)]
+                    ).cpu()
+                )
         probabilities = torch.cat(scores)
         test_set = splits["test"]
         save_classification_plots(probabilities, test_set, run_dir)
 
         image_paths = {path.id: path.img_path for path in paths}
-        with (run_dir / "predictions.csv").open("w", newline="", encoding="utf-8") as file:
+        with (run_dir / "predictions.csv").open(
+            "w", newline="", encoding="utf-8"
+        ) as file:
             writer = csv.writer(file)
             writer.writerow(["image", "label", "prediction", "silt_score"])
-            for key, (_, tgt), row in zip(test_set.sample_ids, test_set.items, probabilities, strict=True):
-                writer.writerow([image_paths[key], tgt.label.item(), row.argmax().item(), row[1].item()])
-        logger.info("Experiment complete | epochs=%d | output=%s", len(history), run_dir)
+            for key, (_, tgt), row in zip(
+                test_set.sample_ids, test_set.items, probabilities, strict=True
+            ):
+                writer.writerow(
+                    [
+                        image_paths[key],
+                        tgt.label.item(),
+                        row.argmax().item(),
+                        row[1].item(),
+                    ]
+                )
+        logger.info(
+            "Experiment complete | epochs=%d | output=%s", len(history), run_dir
+        )
         finish_logging(FINISH_MARKER)
     finally:
         shutdown_logging()

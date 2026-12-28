@@ -11,7 +11,6 @@ from torchvision.models.resnet import BasicBlock, ResNet
 from src.common.types import ClsPred
 
 
-
 class ResNet18(ResNet):
     def __init__(self, num_classes: int = 2) -> None:
         super().__init__(BasicBlock, [2, 2, 2, 2], num_classes=num_classes)
@@ -23,4 +22,7 @@ class ResNet18(ResNet):
             outputs = torch.stack((torch.zeros_like(binary), binary), dim=1)
         scores = outputs.float().softmax(1)
         confidence, labels = scores.max(1)
-        return [ClsPred(label, score, row) for label, score, row in zip(labels, confidence, scores, strict=True)]
+        return [
+            ClsPred(label, score, row)
+            for label, score, row in zip(labels, confidence, scores, strict=True)
+        ]

@@ -27,15 +27,19 @@ class UNet(nn.Module):
 
     def __init__(self) -> None:
         super().__init__()
-        self.encoders = nn.ModuleList([
-            _double_conv(3, 32),
-            _double_conv(32, 64),
-            _double_conv(64, 128),
-            _double_conv(128, 256),
-        ])
+        self.encoders = nn.ModuleList(
+            [
+                _double_conv(3, 32),
+                _double_conv(32, 64),
+                _double_conv(64, 128),
+                _double_conv(128, 256),
+            ]
+        )
         self.bottleneck = _double_conv(256, 512)
         widths = (256, 128, 64, 32)
-        self.upsample = nn.ModuleList(nn.ConvTranspose2d(2 * c, c, 2, stride=2) for c in widths)
+        self.upsample = nn.ModuleList(
+            nn.ConvTranspose2d(2 * c, c, 2, stride=2) for c in widths
+        )
         self.decoders = nn.ModuleList(_double_conv(2 * c, c) for c in widths)
         self.classifier = nn.Conv2d(32, self.num_classes, 1)
 
@@ -47,7 +51,9 @@ class UNet(nn.Module):
             x = F.max_pool2d(x, 2)
 
         x = self.bottleneck(x)
-        for up, decoder, skip in zip(self.upsample, self.decoders, reversed(skips), strict=True):
+        for up, decoder, skip in zip(
+            self.upsample, self.decoders, reversed(skips), strict=True
+        ):
             # 池化会舍去奇数边长的末行或末列，由跳接特征确定上采样尺寸。
             x = up(x, output_size=skip.size())
             x = decoder(torch.cat((skip, x), dim=1))

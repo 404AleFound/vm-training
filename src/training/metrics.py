@@ -28,7 +28,9 @@ __all__ = ["ClsMetrics", "DetMetrics", "SSegMetrics"]
 
 def _confusion_matrix(preds: Tensor, targets: Tensor, num_classes: int) -> Tensor:
     indices = targets.flatten() * num_classes + preds.flatten()
-    return torch.bincount(indices, minlength=num_classes**2).reshape(num_classes, num_classes)
+    return torch.bincount(indices, minlength=num_classes**2).reshape(
+        num_classes, num_classes
+    )
 
 
 def _macro(numerator: Tensor, denominator: Tensor, support: Tensor) -> float:
@@ -68,7 +70,9 @@ class ClsMetrics:
         self.labels: list[Tensor] = []
 
     @torch.no_grad()
-    def update(self, preds: Sequence[ClsPred], targets: Sequence[ClsTgt] | Tensor) -> None:
+    def update(
+        self, preds: Sequence[ClsPred], targets: Sequence[ClsTgt] | Tensor
+    ) -> None:
         if not isinstance(targets, Tensor):
             targets = torch.stack([t.label for t in targets])
         scores = torch.stack([p.scores for p in preds])
@@ -91,7 +95,9 @@ class ClsMetrics:
             targets = torch.cat(self.labels)
             if scores.size(1) == 2:
                 scores = scores[:, 1]
-            auc = float(roc_auc_score(targets.numpy(), scores.numpy(), multi_class="ovr"))
+            auc = float(
+                roc_auc_score(targets.numpy(), scores.numpy(), multi_class="ovr")
+            )
 
         return ClsMtrcs(
             accuracy=(tp.sum() / actual.sum()).item(),
@@ -112,7 +118,9 @@ class SSegMetrics:
         self.matrix: Tensor | None = None
 
     @torch.no_grad()
-    def update(self, preds: Sequence[SSegPred], targets: Sequence[SSegTgt] | Tensor) -> None:
+    def update(
+        self, preds: Sequence[SSegPred], targets: Sequence[SSegTgt] | Tensor
+    ) -> None:
         if not isinstance(targets, Tensor):
             targets = torch.stack([t.mask for t in targets])
         masks = torch.stack([p.mask for p in preds])
@@ -155,7 +163,10 @@ class DetMetrics:
             if pred.scores.shape != pred.labels.shape or pred.scores.ndim != 1:
                 raise ValueError("Detection scores and labels must both have shape [N]")
             for data in (pred, truth):
-                if data.labels.ndim != 1 or data.boxes.shape != (data.labels.numel(), 4):
+                if data.labels.ndim != 1 or data.boxes.shape != (
+                    data.labels.numel(),
+                    4,
+                ):
                     raise ValueError("Expected XYXY boxes [N, 4] and labels [N]")
             ious = box_iou(pred.boxes.float(), truth.boxes.float())
             same_class = pred.labels[:, None] == truth.labels[None, :]
@@ -166,7 +177,9 @@ class DetMetrics:
                 limits = ious.new_tensor(thresholds)
                 rows = torch.arange(len(thresholds), device=ious.device)
                 available = torch.ones(
-                    (len(thresholds), ious.size(1)), dtype=torch.bool, device=ious.device
+                    (len(thresholds), ious.size(1)),
+                    dtype=torch.bool,
+                    device=ious.device,
                 )
                 for index in pred.scores.argsort(descending=True, stable=True).tolist():
                     best, column = (ious[index] * available).max(dim=1)
