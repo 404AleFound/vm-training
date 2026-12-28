@@ -4,6 +4,7 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import torch
 import yaml
@@ -21,7 +22,7 @@ from src.common.types import (
     SmplPth,
     SSegAnn,
 )
-from src.common.utils import load_yaml
+from src.common.utils import load_img, load_yaml
 from src.data.builder import (
     discover_samples,
     load_ann,
@@ -101,6 +102,25 @@ class BuilderTests(unittest.TestCase):
         for empty in ([], [ignored]):
             with self.assertRaises(ValueError):
                 load_samples(empty, config)
+
+    def test_load_samples_limits_decoding_and_repeats_with_same_seed(self):
+        config = self.configure()
+        paths = [self.pair(str(i), flags={"Yes": True}) for i in range(8)]
+        with patch("src.data.builder.load_img", wraps=load_img) as decode:
+            samples = load_samples(paths, config, max_samples=3, seed=42)
+            self.assertEqual(decode.call_count, 3)
+        again = load_samples(paths, config, max_samples=3, seed=42)
+        self.assertEqual([s.id for s in samples], [s.id for s in again])
+        self.assertEqual(len({s.id for s in samples}), 3)
+
+    def test_load_samples_skips_filtered_entries_until_full(self):
+        config = self.configure()
+        paths = [self.pair(str(i), flags={"Unknown": True}) for i in range(4)]
+        paths.extend(self.pair(stem, flags={"Yes": True}) for stem in ("a", "b"))
+        samples = load_samples(paths, config, max_samples=2, seed=42)
+        self.assertEqual({s.id for s in samples}, {"a", "b"})
+        with self.assertRaises(ValueError):
+            load_samples(paths, config, max_samples=0)
 
     def test_initialization_caches_decoded_image_and_target(self):
         path = self.pair("a", flags={"Yes": True})

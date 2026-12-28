@@ -35,10 +35,6 @@ classes:
   0: background
   1: deposit-sediment
 # 旧版分割试验中与当前前景等价的标签。
-positive_labels: [Deposition, deposit-sludge, deposit-unknown]
-ignore:
-  - deposit-debris
-  - deposit-attached
-  - ignore
+positive_labels: [deposit-debris, deposit-sludge]
 ignore_index: -100
 skip_empty: true

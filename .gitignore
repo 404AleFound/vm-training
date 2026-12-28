@@ -7,3 +7,5 @@ run/
 report/
 
 *_pycache_*
+
+.ruff_cache/

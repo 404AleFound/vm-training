@@ -29,33 +29,41 @@ from src.training.visualize import save_sample_preview, save_segmentation_plots,
 DATASET_CONFIG = Path("dataset/segsilt.yaml")
 OUTPUT_DIR = Path("run/segsilt-deeplabv3plus")
 SEED = 6666
-MAX_SAMPLES = 1000
+MAX_SAMPLES = 100
 BATCH_SIZE = 16
-EPOCHS = 100
+EPOCHS = 5
 PATIENCE = 20
-
 
 def main() -> None:
     # -------------------- 1. 初始化实验环境 --------------------
     torch.manual_seed(SEED)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     run_dir = OUTPUT_DIR / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    logger = setup_logging(run_dir / "run.log")
+    logger = setup_logging(
+        run_dir / "run.log",
+        level="DEBUG",
+    )
 
     try:
         logger.info("[1/5] DeepLabV3+ | device=%s | seed=%d | output=%s", device, SEED, run_dir)
 
         # -------------------- 2. 加载与划分数据集 --------------------
         logger.info("[2/5] Loading dataset from %s", DATASET_CONFIG)
-
         config = load_dataset_config(DATASET_CONFIG)
         ignore_index = config.get("ignore_index", -100)
-        paths = discover_samples(config)
-        samples = load_samples(paths, config)
 
+        logger.info("Discovering image and annotation files...")
+        paths = discover_samples(config)
+
+        logger.info("Found %d sample pairs.", len(paths))
+        samples = load_samples(paths, config, max_samples=MAX_SAMPLES, seed=SEED, logger=logger)
+
+        logger.info("Building segmentation masks for %d samples...", len(samples))
         dataset = SSegDataset(samples, ignore_index=ignore_index)
         dataset.classes = tuple(config["classes"].values())
-        splits = split_dataset(dataset, seed=SEED, max_samples=MAX_SAMPLES)
+
+        logger.info("Splitting dataset...")
+        splits = split_dataset(dataset, seed=SEED)
 
         logger.info("Samples | train=%d | val=%d | test=%d", len(splits["train"]), len(splits["val"]), len(splits["test"]))
 
@@ -113,6 +121,7 @@ def main() -> None:
         )
         logger.info("Experiment complete | epochs=%d | output=%s", len(history), run_dir)
     finally:
+        logger.info("Finish Training")
         shutdown_logging()
 
 

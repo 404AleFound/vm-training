@@ -1,9 +1,13 @@
-"""管道淤泥二分类。在项目根目录运行 python -m exps.clssilt_resnet。"""
+"""Train and evaluate ResNet-18 for pipe sediment classification.
+
+author: Ale
+date: 2026-12-26
+"""
 
 import csv
 import json
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import torch
@@ -13,70 +17,120 @@ from torchvision.transforms import v2
 
 from src.algorithm.resnet18 import ResNet18
 from src.common.logging import setup_logging, shutdown_logging
+from src.common.types import ClsMtrcs
 from src.data.augment import cls_augment, preprocess
 from src.data.builder import discover_samples, load_dataset_config, load_samples
 from src.data.dataset import ClsDataset, build_loaders
 from src.data.split import split_dataset
 from src.data.statistic import summarize_distribution
 from src.training import ClsLoss, ClsMetrics, eval_one_epoch, fit
-from src.training.visualize import save_class_preview, save_classification_plots, save_training_curves
+from src.training.visualize import (
+    save_class_preview,
+    save_classification_plots,
+    save_training_curves,
+)
+
+# -------------------- 实验参数 --------------------
+DATASET_CONFIG = Path("dataset/clssilt.yaml")
+OUTPUT_DIR = Path("run/clssilt-resnet18")
+SEED = 6666
+MAX_SAMPLES = 100
+BATCH_SIZE = 16
+EPOCHS = 1
 
 
 def main() -> None:
-    seed, epochs = 6666, 1
-    torch.manual_seed(seed)
+    # -------------------- 1. 初始化实验环境 --------------------
+    torch.manual_seed(SEED)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    run_dir = Path("run/clssilt-resnet18") / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    logger = setup_logging(run_dir / "run.log")
+    run_dir = OUTPUT_DIR / datetime.now(timezone.utc).astimezone().strftime("%Y%m%d-%H%M%S-%f")
+    logger = setup_logging(run_dir / "run.log", level="DEBUG")
 
-    cfg = load_dataset_config("dataset/clssilt.yaml")
-    paths = discover_samples(cfg)
-    dataset = ClsDataset(load_samples(paths, cfg))
-    dataset.classes = tuple(cfg["classes"].values())
-    if dataset.classes != ("NoSilt", "Silt"):
-        raise ValueError("淤泥分类要求类别顺序为 NoSilt、Silt")
-    if not any(tgt.label.item() == 0 for _, tgt in dataset.items):
-        raise ValueError("缺少已核验的 NoSilt 负样本，空标注不能用于二分类。")
-    datasets = split_dataset(dataset, seed=seed, max_samples=100)
-    summarize_distribution(datasets, logger)
-    save_class_preview(datasets["train"], run_dir / "samples.png")
-    # 验证和测试沿用分类增广的标准化，不做随机翻转。
-    normalize = cls_augment.transforms[-1]
-    train_loader, val_loader, test_loader = build_loaders(
-        datasets, batch_size=16, train_transform=v2.Compose([preprocess, cls_augment]),
-        eval_transform=v2.Compose([preprocess, normalize]),
-        generator=torch.Generator().manual_seed(seed),
-    )
+    try:
+        logger.info("[1/5] ResNet-18 | device=%s | seed=%d | output=%s", device, SEED, run_dir)
 
-    model = ResNet18(num_classes=len(dataset.classes)).to(device)
-    criterion = ClsLoss.CrossEntropy().to(device)
-    optimizer = AdamW(model.parameters(), lr=3e-4, weight_decay=1e-2)
-    history = fit(
-        model, train_loader, val_loader, optimizer, criterion, device,
-        metric_cls=ClsMetrics, monitor="macro_f1",
-        epochs=epochs, output_dir=run_dir, scheduler=CosineAnnealingLR(optimizer, T_max=epochs),
-    )
-    save_training_curves(history, run_dir / "curves.png")
+        # -------------------- 2. 加载与划分数据集 --------------------
+        logger.info("[2/5] Loading dataset from %s", DATASET_CONFIG)
+        config = load_dataset_config(DATASET_CONFIG)
+        classes = tuple(config["classes"].values())
+        if classes != ("NoSilt", "Silt"):
+            raise ValueError("Expected classes in this order: NoSilt, Silt")
 
-    model.load_state_dict(torch.load(run_dir / "best.pt", map_location=device, weights_only=True))
-    model.eval()
-    test = eval_one_epoch(model, test_loader, criterion, device, metric_cls=ClsMetrics)
-    logger.info("测试集 %s", test)
-    (run_dir / "test.json").write_text(json.dumps(asdict(test), indent=2), encoding="utf-8")
-    with torch.inference_mode():
-        probabilities = torch.cat([model(x.to(device)).softmax(1).cpu() for x, _ in test_loader])
-    test_set = datasets["test"]
-    save_classification_plots(probabilities, test_set, run_dir)
-    images = {path.id: path.img_path for path in paths}
-    with (run_dir / "predictions.csv").open("w", newline="", encoding="utf-8") as file:
-        writer = csv.writer(file)
-        writer.writerow(["image", "label", "prediction", "silt_score"])
-        for key, (_, tgt), scores in zip(test_set.sample_ids, test_set.items, probabilities, strict=True):
-            writer.writerow([images[key], tgt.label.item(), scores.argmax().item(), scores[1].item()])
+        logger.info("Discovering image and annotation files...")
+        paths = discover_samples(config)
+        logger.info("Found %d sample pairs.", len(paths))
+        samples = load_samples(paths, config, max_samples=MAX_SAMPLES, seed=SEED, logger=logger)
+
+        logger.info("Building classification targets for %d samples...", len(samples))
+        dataset = ClsDataset(samples)
+        dataset.classes = classes
+        if not any(tgt.label.item() == 0 for _, tgt in dataset.items):
+            raise ValueError("No verified NoSilt samples in the selection. Empty annotations are not negatives.")
+
+        logger.info("Splitting dataset...")
+        splits = split_dataset(dataset, seed=SEED)
+        summarize_distribution(splits, logger)
+        save_class_preview(splits["train"], run_dir / "samples.png")
+
+        # 验证和测试保持训练时的标准化，不做随机翻转。
+        normalize = cls_augment.transforms[-1]
+        train_loader, val_loader, test_loader = build_loaders(
+            splits,
+            batch_size=BATCH_SIZE,
+            train_transform=v2.Compose([preprocess, cls_augment]),
+            eval_transform=v2.Compose([preprocess, normalize]),
+            generator=torch.Generator().manual_seed(SEED),
+        )
+
+        # -------------------- 3. 构建模型并训练 --------------------
+        logger.info("[3/5] Training | epochs=%d | batch size=%d", EPOCHS, BATCH_SIZE)
+        model = ResNet18(num_classes=len(classes)).to(device)
+        criterion = ClsLoss.CrossEntropy().to(device)
+        optimizer = AdamW(model.parameters(), lr=3e-4, weight_decay=1e-2)
+        scheduler = CosineAnnealingLR(optimizer, T_max=EPOCHS)
+
+        history = fit(
+            model, train_loader, val_loader, optimizer, criterion, device,
+            epochs=EPOCHS,
+            scheduler=scheduler,
+            metric_cls=ClsMetrics,
+            monitor="macro_f1",
+            output_dir=run_dir,
+        )
+        save_training_curves(history, run_dir / "curves.png")
+
+        # -------------------- 4. 加载最佳权重并测试 --------------------
+        logger.info("[4/5] Evaluating best.pt on the test set")
+        model.load_state_dict(torch.load(run_dir / "best.pt", map_location=device, weights_only=True))
+        test = eval_one_epoch(model, test_loader, criterion, device, metric_cls=ClsMetrics)
+        assert isinstance(test.metrics, ClsMtrcs)
+        logger.info(
+            "Test | loss=%.4f | accuracy=%.4f | macro F1=%.4f | ROC AUC=%.4f",
+            test.loss, test.metrics.accuracy, test.metrics.macro_f1, test.metrics.roc_auc,
+        )
+
+        # -------------------- 5. 导出测试指标与预测结果 --------------------
+        logger.info("[5/5] Saving test metrics, plots and predictions")
+        (run_dir / "test.json").write_text(json.dumps(asdict(test), indent=2), encoding="utf-8")
+        scores = []
+        with torch.inference_mode():
+            for images, _ in test_loader:
+                outputs = model(images.to(device))
+                scores.append(torch.stack([pred.scores for pred in model.postprocess(outputs)]).cpu())
+        probabilities = torch.cat(scores)
+        test_set = splits["test"]
+        save_classification_plots(probabilities, test_set, run_dir)
+
+        image_paths = {path.id: path.img_path for path in paths}
+        with (run_dir / "predictions.csv").open("w", newline="", encoding="utf-8") as file:
+            writer = csv.writer(file)
+            writer.writerow(["image", "label", "prediction", "silt_score"])
+            for key, (_, tgt), row in zip(test_set.sample_ids, test_set.items, probabilities, strict=True):
+                writer.writerow([image_paths[key], tgt.label.item(), row.argmax().item(), row[1].item()])
+        logger.info("Experiment complete | epochs=%d | output=%s", len(history), run_dir)
+    finally:
+        shutdown_logging()
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    finally:
-        shutdown_logging()
+    main()

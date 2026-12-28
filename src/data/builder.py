@@ -5,7 +5,9 @@ date: 2026-12-28
 """
 
 from collections.abc import Sequence
+from logging import Logger
 from pathlib import Path
+from random import Random
 
 from src.common.labelme import (
     load_as_labelme,
@@ -137,9 +139,34 @@ def load_sample(path: SmplPth, config: dict) -> Smpl | None:
     return Smpl(path.id, img, ann)
 
 
-def load_samples(paths: Sequence[SmplPth], config: dict) -> list[Smpl]:
-    """按输入顺序保留有效样本及其原始 ID。"""
-    samples = [sample for path in paths if (sample := load_sample(path, config)) is not None]
+def load_samples(
+    paths: Sequence[SmplPth],
+    config: dict,
+    *,
+    max_samples: int | None = None,
+    seed: int = 6666,
+    logger: Logger | None = None,
+) -> list[Smpl]:
+    """默认按序加载；指定上限时随机遍历，收满有效样本即停止。"""
+    total = len(paths)
+    limit = total
+    if max_samples is not None:
+        if type(max_samples) is not int or max_samples < 1:
+            raise ValueError("max_samples 必须为正整数或 None")
+        if max_samples < total:
+            paths = Random(seed).sample(paths, total)
+            limit = max_samples
+
+    samples: list[Smpl] = []
+    for index, path in enumerate(paths, start=1):
+        sample = load_sample(path, config)
+        if sample is not None:
+            samples.append(sample)
+        done = len(samples) == limit or index == total
+        if logger is not None and (index % 50 == 0 or done):
+            logger.debug("Loading samples: %d/%d | checked=%d/%d", len(samples), limit, index, total)
+        if done:
+            break
     if not samples:
         raise ValueError("没有有效样本")
     return samples

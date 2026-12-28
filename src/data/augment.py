@@ -35,6 +35,7 @@ seg_augment = v2.Compose([
             (224, 224),
             scale=(0.8, 1.0),
             ratio=(0.9, 1.1),
+            antialias=True,
         ),
     ], p=0.6),
     v2.RandomApply([
