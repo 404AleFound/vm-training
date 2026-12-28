@@ -25,7 +25,8 @@ class PIDNet(nn.Module):
         if self.decode_head.init_cfg is not None:
             self.decode_head.init_weights()
         nn.init.kaiming_normal_(self.classifier.weight, mode="fan_out", nonlinearity="relu")
-        nn.init.zeros_(self.classifier.bias)
+        if self.classifier.bias is not None:
+            nn.init.zeros_(self.classifier.bias)
 
     def forward(self, x: Tensor) -> Tensor:
         height, width = x.shape[-2:]
