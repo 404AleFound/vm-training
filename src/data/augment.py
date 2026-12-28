@@ -5,8 +5,8 @@ from torchvision.transforms import v2
 
 __all__ = [
     "cls_augment",
-    "seg_augment",
     "preprocess",
+    "seg_augment",
 ]
 
 # 通用预处理
