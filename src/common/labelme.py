@@ -4,7 +4,7 @@ author: Ale
 date: 2026-12-28
 """
 
-from collections.abc import Iterator
+
 from math import isfinite
 from pathlib import Path
 
@@ -21,19 +21,24 @@ __all__ = [
 
 
 def load_as_labelme(path: str | Path) -> dict:
-    """检查 Labelme 顶层结构，允许仅含 flags 的分类标注。"""
+    """读取 Labelme 标注，要求至少包含 flags 或 shapes 之一。"""
     data = load_json(path)
-    if not isinstance(data, dict) or not ("flags" in data or "shapes" in data):
+    if not isinstance(data, dict) or ("flags" not in data and "shapes" not in data):
         raise ValueError("缺少 Labelme flags 或 shapes")
+
     flags = data.get("flags", {})
-    if not isinstance(flags, dict) or not all(isinstance(v, bool) for v in flags.values()):
+    if not isinstance(flags, dict) or not all(isinstance(value, bool) for value in flags.values()):
         raise ValueError("flags 必须是布尔标志字典")
-    if not isinstance(data.get("shapes", []), list):
+
+    shapes = data.get("shapes", [])
+    if not isinstance(shapes, list):
         raise TypeError("shapes 必须是列表")
+
     return data
 
 
-def _shapes(data: dict, kind: str) -> Iterator[tuple[str, list[Pt]]]:
+def _shapes(data: dict, kind: str) -> list[tuple[str, list[Pt]]]:
+    shapes: list[tuple[str, list[Pt]]] = []
     for shape in data["shapes"]:
         if not isinstance(shape, dict) or not isinstance(shape.get("label"), str):
             raise TypeError("无效的 Labelme shape 或 label")
@@ -47,7 +52,9 @@ def _shapes(data: dict, kind: str) -> Iterator[tuple[str, list[Pt]]]:
             raise ValueError(f"{label}: 多边形至少需要三个不同顶点")
         if kind == "point" and len(points) != 1:
             raise ValueError(f"{label}: 关键点只能有一组坐标")
-        yield label, points
+        shapes.append((label, points))
+
+    return shapes
 
 
 def parse_cls_ann(data: dict, config: dict) -> ClsAnn | None:

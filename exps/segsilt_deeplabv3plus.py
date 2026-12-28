@@ -23,7 +23,13 @@ from src.data.builder import discover_samples, load_dataset_config, load_samples
 from src.data.dataset import SSegDataset, build_loaders
 from src.data.split import split_dataset
 from src.training import SegLoss, SSegMetrics, eval_one_epoch, fit
-from src.training.visualize import save_sample_preview, save_segmentation_plots, save_training_curves
+from src.training.visualize import (
+    save_model_graph,
+    save_model_summary,
+    save_sample_preview,
+    save_segmentation_plots,
+    save_training_curves,
+)
 
 # -------------------- 实验参数 --------------------
 DATASET_CONFIG = Path("dataset/segsilt.yaml")
@@ -80,6 +86,11 @@ def main() -> None:
         # -------------------- 3. 构建模型并训练 --------------------
         logger.info("[3/5] Training | epochs=%d | batch size=%d | patience=%d", EPOCHS, BATCH_SIZE, PATIENCE)
         model = DeepLabV3Plus().to(device)
+        logger.info("Exporting model graph and summary...")
+        inputs = torch.zeros(1, 3, 224, 224, device=device)
+        save_model_summary(model, inputs, run_dir / "model.txt")
+        save_model_graph(model, inputs, run_dir / "model.png")
+
         criterion = SegLoss.CrossEntropy(ignore_index=ignore_index).to(device)
         metric_cls = partial(SSegMetrics, model.num_classes, ignore_index)
         optimizer = AdamW(model.parameters(), lr=1e-3, weight_decay=1e-2)

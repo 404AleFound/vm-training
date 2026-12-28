@@ -1,6 +1,8 @@
 """Save training curves, classification reports and segmentation previews."""
 
+import logging
 import math
+import shutil
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -10,7 +12,9 @@ import torch
 from matplotlib.figure import Figure
 from matplotlib.ticker import MaxNLocator
 from sklearn.metrics import ConfusionMatrixDisplay
-from torch import Tensor
+from torch import Tensor, nn
+from torchview import draw_graph
+from torchinfo import summary
 
 from src.common.types import EvlEpSmry, TrnEpSmry
 from src.data.dataset import ClsDataset, ImageDataset
@@ -19,10 +23,32 @@ from src.data.visualize import plot_sample, plot_waterfall, save_figure
 __all__ = [
     "save_class_preview",
     "save_classification_plots",
+    "save_model_graph",
+    "save_model_summary",
     "save_sample_preview",
     "save_segmentation_plots",
     "save_training_curves",
 ]
+
+
+def save_model_graph(model: nn.Module, inputs: Tensor, path: Path) -> None:
+    """将模型计算图渲染为 PNG，未安装 Graphviz 时跳过。"""
+
+    if shutil.which("dot") is None:
+        logging.getLogger("vm_training").warning("Skipping %s: Graphviz 'dot' is not on PATH.", path.name)
+        return
+    graph = draw_graph(model, input_data=inputs, device=inputs.device, mode="eval", depth=3)
+    graph.visual_graph.render(filename=path.stem, directory=str(path.parent), format="png", cleanup=True)
+
+
+def save_model_summary(model: nn.Module, inputs: Tensor, path: Path) -> None:
+    """保存网络层级、输入输出尺寸、参数量和计算量估算。"""
+
+    stats = summary(
+        model, input_data=inputs, mode="eval", verbose=0,
+        col_names=("input_size", "output_size", "num_params", "mult_adds"),
+    )
+    path.write_text(str(stats), encoding="utf-8")
 
 
 def _save_plot(fig: Figure, path: Path) -> None:

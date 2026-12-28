@@ -25,3 +25,8 @@ ipykernel==7.4.0
 ipython==9.19.1
 ipywidgets==8.1.9
 torchvista==0.2.13
+
+# 模型结构与参数导出，PNG 另需系统安装 Graphviz 并将 dot 加入 PATH
+graphviz==0.21
+torchview==0.2.7
+torchinfo==1.8.0

@@ -27,6 +27,8 @@ from src.training import ClsLoss, ClsMetrics, eval_one_epoch, fit
 from src.training.visualize import (
     save_class_preview,
     save_classification_plots,
+    save_model_graph,
+    save_model_summary,
     save_training_curves,
 )
 
@@ -85,6 +87,11 @@ def main() -> None:
         # -------------------- 3. 构建模型并训练 --------------------
         logger.info("[3/5] Training | epochs=%d | batch size=%d", EPOCHS, BATCH_SIZE)
         model = ResNet18(num_classes=len(classes)).to(device)
+        logger.info("Exporting model graph and summary...")
+        inputs = torch.zeros(1, 3, 224, 224, device=device)
+        save_model_summary(model, inputs, run_dir / "model.txt")
+        save_model_graph(model, inputs, run_dir / "model.png")
+
         criterion = ClsLoss.CrossEntropy().to(device)
         optimizer = AdamW(model.parameters(), lr=3e-4, weight_decay=1e-2)
         scheduler = CosineAnnealingLR(optimizer, T_max=EPOCHS)
