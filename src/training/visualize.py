@@ -5,13 +5,14 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+import numpy as np
 import torch
 from matplotlib.figure import Figure
 from matplotlib.ticker import MaxNLocator
 from sklearn.metrics import ConfusionMatrixDisplay
 from torch import Tensor
 
-from src.common.types import ClassificationResult, ClsTgt, FitResult
+from src.common.types import EvlEpSmry, TrnEpSmry
 from src.data.dataset import ClsDataset, ImageDataset
 from src.data.visualize import plot_sample, plot_waterfall, save_figure
 
@@ -35,8 +36,7 @@ def save_class_preview(dataset: ClsDataset, path: Path, per_class: int = 4) -> N
     """Preview the first few original images for each class."""
     by_class: dict[int, list[int]] = {}
     for i, (_, tgt) in enumerate(dataset.items):
-        if not isinstance(tgt, ClsTgt):
-            raise TypeError(f"Expected ClsTgt, got {type(tgt).__name__}")
+
         group = by_class.setdefault(int(tgt.label.item()), [])
         if len(group) < per_class:
             group.append(i)
@@ -53,21 +53,21 @@ def save_sample_preview(
     _save_plot(plot_waterfall(dataset, indices=indices, columns=columns), path)
 
 
-def save_training_curves(result: FitResult, path: Path) -> None:
-    """Show loss, validation metrics and learning rate at the start of each epoch."""
-    history = result.history
-    epochs = [row["epoch"] for row in history]
+def save_training_curves(history: Sequence[tuple[TrnEpSmry, EvlEpSmry]], path: Path) -> None:
+    """Show loss, scalar validation metrics and learning rate by epoch."""
+    epochs = [train.epoch for train, _ in history]
     fig, axes = plt.subplots(1, 3, figsize=(14, 3.8), layout="constrained")
-    axes[0].plot(epochs, [r["train_loss"] for r in history], ".-", label="train")
-    axes[0].plot(epochs, [r["val_loss"] for r in history], ".-", label="validation")
+    axes[0].plot(epochs, [train.loss for train, _ in history], ".-", label="train")
+    axes[0].plot(epochs, [val.loss for _, val in history], ".-", label="validation")
     axes[0].legend()
-    for metric in history[0]["val_metrics"]:
-        values = [r["val_metrics"][metric] for r in history]
-        axes[1].plot(epochs, values, ".-", label=metric.split(".")[-1])
+    for name, value in vars(history[0][1].metrics).items():
+        if isinstance(value, (float, int)):
+            values = [getattr(val.metrics, name) for _, val in history]
+            axes[1].plot(epochs, values, ".-", label=name)
     axes[1].legend(fontsize=8)
-    axes[2].plot(epochs, [r["lr"] for r in history], ".-")
+    axes[2].plot(epochs, [train.lr for train, _ in history], ".-")
     for ax, title in zip(axes, ("Loss", "Validation", "Learning rate")):
-        ax.axvline(result.best_epoch, color="0.45", ls="--", lw=1)
+
         ax.set(title=title, xlabel="Epoch")
         if len(epochs) == 1:
             ax.set_xticks(epochs)
@@ -78,10 +78,12 @@ def save_training_curves(result: FitResult, path: Path) -> None:
 
 
 def save_classification_plots(
-    result: ClassificationResult, dataset: ClsDataset, classes: Sequence[str], run_dir: Path
+    probabilities: Tensor, dataset: ClsDataset, run_dir: Path
 ) -> None:
     """Use original images in the same order as the unshuffled evaluation loader."""
-    truth, pred = result.targets, result.predictions
+    classes = dataset.classes
+    truth = torch.stack([tgt.label for _, tgt in dataset.items])
+    confidence, pred = probabilities.cpu().max(1)
     matrix = ConfusionMatrixDisplay.from_predictions(
         truth.numpy(), pred.numpy(), labels=list(range(len(classes))),
         display_labels=list(classes), cmap="Blues", colorbar=False,
@@ -91,7 +93,7 @@ def save_classification_plots(
     wrong = torch.where(pred != truth)[0]
     if not len(wrong):
         return
-    confidence = result.probabilities.max(1).values
+
     indices = wrong[confidence[wrong].argsort(descending=True)[:8]].tolist()
     columns = min(4, len(indices))
     rows = math.ceil(len(indices) / columns)
@@ -102,12 +104,12 @@ def save_classification_plots(
         ax.set_axis_off()
     for ax, i in zip(axes.flat, indices):
         title = f"{classes[int(truth[i])]} → {classes[int(pred[i])]} ({confidence[i]:.1%})"
-        plot_sample(dataset.img[i], ax=ax, title=title)
+        plot_sample(dataset.items[i][0].data, ax=ax, title=title)
     _save_plot(fig, run_dir / "errors.png")
 
 
 def save_segmentation_plots(
-    matrix: Tensor,
+    matrix: list[list[int]],
     classes: Sequence[str],
     images: Tensor,
     masks: Tensor,
@@ -115,7 +117,7 @@ def save_segmentation_plots(
     run_dir: Path,
 ) -> None:
     """Show ignored pixels in gray and keep the same palette for both masks."""
-    display = ConfusionMatrixDisplay(matrix.numpy(), display_labels=list(classes))
+    display = ConfusionMatrixDisplay(np.asarray(matrix), display_labels=list(classes))
     display.plot(cmap="Blues", colorbar=False)
     display.ax_.set_title("Test Pixel Confusion Matrix")
     _save_plot(display.figure_, run_dir / "test_confusion_matrix.png")

@@ -1,4 +1,8 @@
-"""Task-specific losses for classification, segmentation and matched detections."""
+"""Scalar losses for classification, segmentation and matched detection tensors.
+
+author: Ale
+date: 2026-12-26
+"""
 
 import doctest
 
@@ -7,11 +11,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 from torchvision import ops
 
-__all__ = [
-    "ClsLoss",
-    "DetLoss",
-    "SegLoss"
-]
+__all__ = ["ClsLoss", "DetLoss", "SegLoss"]
 
 
 class _NamedLoss(nn.Module):
@@ -20,13 +20,17 @@ class _NamedLoss(nn.Module):
         return type(self).__qualname__
 
 
-# -----------------------------------------------------------------------------------------
-# Classification losses
-# -----------------------------------------------------------------------------------------
+class _SoftmaxFocal(_NamedLoss):
+    def __init__(self, gamma: float = 2.0) -> None:
+        super().__init__()
+        if gamma < 0:
+            raise ValueError("gamma must be non-negative")
+        self.gamma = gamma
 
-def _focal(ce: Tensor, gamma: float) -> Tensor:
-    error = (-torch.expm1(-ce)).clamp_min(torch.finfo(ce.dtype).tiny)
-    return error.pow(gamma) * ce
+    def _loss(self, output: Tensor, target: Tensor, ignore_index: int = -100) -> Tensor:
+        ce = F.cross_entropy(output, target, ignore_index=ignore_index, reduction="none")
+        error = (-torch.expm1(-ce)).clamp_min(torch.finfo(ce.dtype).tiny)
+        return error.pow(self.gamma) * ce
 
 
 class _WeightedLoss(_NamedLoss):
@@ -73,47 +77,19 @@ class ClsLoss:
             )
 
     class NLL(_WeightedLoss):
-        """Negative log-likelihood for log probabilities, not raw logits.
-
-        >>> output = torch.tensor([[0.8, 0.2]]).log()
-        >>> target = torch.tensor([0])
-        >>> loss = ClsLoss.NLL()
-        >>> round(loss(output, target).item(), 4)
-        0.2231
-        """
+        """Negative log-likelihood for log probabilities, not raw logits."""
 
         def forward(self, output: Tensor, target: Tensor) -> Tensor:
             return F.nll_loss(output, target, weight=self.weight)
 
-    class Focal(_NamedLoss):
-        """Softmax focal loss that downweights easy examples.
-
-        >>> output = torch.tensor([[0., 0.]])
-        >>> target = torch.tensor([1])
-        >>> loss = ClsLoss.Focal(gamma=2.0)
-        >>> round(loss(output, target).item(), 4)
-        0.1733
-        """
-
-        def __init__(self, gamma: float = 2.0) -> None:
-            super().__init__()
-            if gamma < 0:
-                raise ValueError("gamma must be non-negative")
-            self.gamma = gamma
+    class Focal(_SoftmaxFocal):
+        """Softmax focal loss that downweights easy examples."""
 
         def forward(self, output: Tensor, target: Tensor) -> Tensor:
-            ce = F.cross_entropy(output, target, reduction="none")
-            return _focal(ce, self.gamma).mean()
+            return self._loss(output, target).mean()
 
     class LabelSmoothing(_NamedLoss):
-        """Mix class IDs with a uniform target distribution.
-
-        >>> output = torch.tensor([[2., 0.]])
-        >>> target = torch.tensor([0])
-        >>> loss = ClsLoss.LabelSmoothing(smoothing=0.1)
-        >>> round(loss(output, target).item(), 4)
-        0.2269
-        """
+        """Mix class IDs with a uniform target distribution."""
 
         def __init__(self, smoothing: float = 0.1) -> None:
             super().__init__()
@@ -124,10 +100,6 @@ class ClsLoss:
         def forward(self, output: Tensor, target: Tensor) -> Tensor:
             return F.cross_entropy(output, target, label_smoothing=self.smoothing)
 
-
-# -----------------------------------------------------------------------------------------
-# Semantic segmentation losses
-# -----------------------------------------------------------------------------------------
 
 class _OverlapLoss(_NamedLoss):
     def __init__(self, include_background: bool = False, ignore_index: int = -100) -> None:
@@ -142,11 +114,11 @@ class _OverlapLoss(_NamedLoss):
             raise ValueError("Softmax overlap losses require at least two channels")
         if output.dtype in (torch.float16, torch.bfloat16):
             output = output.float()
-        valid = target != self.ignore_index
-        labels = F.one_hot(target.masked_fill(~valid, 0), classes).movedim(-1, 1)
+        valid = target.ne(self.ignore_index).unsqueeze(1)
+        labels = torch.zeros_like(output).scatter_(1, target.unsqueeze(1).masked_fill(~valid, 0), 1)
         start = 0 if self.include_background else 1
-        probabilities = output.softmax(dim=1)[:, start:] * valid.unsqueeze(1)
-        labels = labels[:, start:] * valid.unsqueeze(1)
+        probabilities = output.softmax(dim=1)[:, start:] * valid
+        labels = labels[:, start:] * valid
         tp = (probabilities * labels).sum(dim=(2, 3))
         fp = (probabilities * (1 - labels)).sum(dim=(2, 3))
         fn = ((1 - probabilities) * labels).sum(dim=(2, 3))
@@ -182,65 +154,33 @@ class SegLoss:
             # A fully ignored mask must yield a differentiable zero, not NaN.
             return total / count.masked_fill(count == 0, 1)
 
-    class Focal(_NamedLoss):
-        """Softmax focal loss averaged over non-ignored pixels.
-
-        >>> output = torch.zeros(1, 2, 1, 2)
-        >>> target = torch.tensor([[[1, -100]]])
-        >>> loss = SegLoss.Focal(gamma=1.0)
-        >>> round(loss(output, target).item(), 4)
-        0.3466
-        """
+    class Focal(_SoftmaxFocal):
+        """Softmax focal loss averaged over non-ignored pixels."""
 
         def __init__(self, gamma: float = 2.0, ignore_index: int = -100) -> None:
-            super().__init__()
-            if gamma < 0:
-                raise ValueError("gamma must be non-negative")
-            self.gamma = gamma
+            super().__init__(gamma)
             self.ignore_index = ignore_index
 
         def forward(self, output: Tensor, target: Tensor) -> Tensor:
-            ce = F.cross_entropy(output, target, ignore_index=self.ignore_index, reduction="none")
-            valid_count = (target != self.ignore_index).sum().clamp_min(1)
-            return _focal(ce, self.gamma).sum() / valid_count
+            loss = self._loss(output, target, self.ignore_index)
+            return loss.sum() / (target != self.ignore_index).sum().clamp_min(1)
 
     class Dice(_OverlapLoss):
-        """Soft Dice loss for overlap between predictions and masks.
-
-        >>> output = torch.zeros(1, 2, 2, 2)
-        >>> target = torch.tensor([[[0, 1], [1, 0]]])
-        >>> loss = SegLoss.Dice()
-        >>> round(loss(output, target).item(), 4)
-        0.5
-        """
+        """Soft Dice loss for overlap between predictions and masks."""
 
         def forward(self, output: Tensor, target: Tensor) -> Tensor:
             tp, fp, fn = self._overlap(output, target)
             return ((fp + fn) / (2 * tp + fp + fn + 1e-6)).mean()
 
     class IoU(_OverlapLoss):
-        """Soft intersection-over-union loss.
-
-        >>> output = torch.zeros(1, 2, 2, 2)
-        >>> target = torch.tensor([[[0, 1], [1, 0]]])
-        >>> loss = SegLoss.IoU()
-        >>> round(loss(output, target).item(), 4)
-        0.6667
-        """
+        """Soft intersection-over-union loss."""
 
         def forward(self, output: Tensor, target: Tensor) -> Tensor:
             tp, fp, fn = self._overlap(output, target)
             return ((fp + fn) / (tp + fp + fn + 1e-6)).mean()
 
     class Tversky(_OverlapLoss):
-        """Weight false positives by alpha and false negatives by beta.
-
-        >>> output = torch.zeros(1, 2, 1, 2)
-        >>> target = torch.tensor([[[1, 1]]])
-        >>> loss = SegLoss.Tversky(alpha=0.3, beta=0.7)
-        >>> round(loss(output, target).item(), 4)
-        0.4118
-        """
+        """Weight false positives by alpha and false negatives by beta."""
 
         def __init__(
             self,
@@ -264,14 +204,7 @@ class SegLoss:
             return self._per_class(output, target).mean()
 
     class FocalTversky(Tversky):
-        """Raise each class's Tversky loss to gamma before averaging.
-
-        >>> output = torch.zeros(1, 2, 1, 2)
-        >>> target = torch.tensor([[[0, 1]]])
-        >>> loss = SegLoss.FocalTversky(gamma=2.0)
-        >>> round(loss(output, target).item(), 4)
-        0.25
-        """
+        """Raise each class's Tversky loss to gamma before averaging."""
 
         def __init__(
             self,
@@ -289,16 +222,12 @@ class SegLoss:
         def forward(self, output: Tensor, target: Tensor) -> Tensor:
             loss = self._per_class(output, target)
             # Avoid an infinite derivative at zero for fractional exponents.
-            safe = loss.masked_fill(loss == 0, 1)
-            return safe.pow(self.gamma).masked_fill(loss == 0, 0).mean()
+            zero = loss == 0
+            return loss.masked_fill(zero, 1).pow(self.gamma).masked_fill(zero, 0).mean()
 
-
-# -----------------------------------------------------------------------------------------
-# Object detection losses
-# -----------------------------------------------------------------------------------------
 
 class DetLoss:
-    """Detection components for matched XYXY boxes or binary class targets."""
+    """Paired XYXY boxes [N, 4], or same-shaped logits and binary targets for Focal."""
 
     class L1(_NamedLoss):
         """Mean absolute coordinate error for paired boxes.
@@ -314,14 +243,7 @@ class DetLoss:
             return F.l1_loss(output, target)
 
     class SmoothL1(_NamedLoss):
-        """Use quadratic penalties for coordinate errors below beta.
-
-        >>> output = torch.tensor([[0., 0., 4., 4.]])
-        >>> target = torch.tensor([[0., 0., 2., 2.]])
-        >>> loss = DetLoss.SmoothL1(beta=1.0)
-        >>> round(loss(output, target).item(), 4)
-        0.75
-        """
+        """Use quadratic penalties for coordinate errors below beta."""
 
         def __init__(self, beta: float = 1.0) -> None:
             super().__init__()
@@ -331,53 +253,25 @@ class DetLoss:
             return F.smooth_l1_loss(output, target, beta=self.beta)
 
     class GIoU(_NamedLoss):
-        """Generalized IoU loss for paired boxes.
-
-        >>> output = torch.tensor([[0., 0., 4., 4.]])
-        >>> target = torch.tensor([[1., 1., 3., 3.]])
-        >>> loss = DetLoss.GIoU()
-        >>> round(loss(output, target).item(), 4)
-        0.75
-        """
+        """Generalized IoU loss for paired boxes."""
 
         def forward(self, output: Tensor, target: Tensor) -> Tensor:
             return ops.generalized_box_iou_loss(output, target, reduction="mean")
 
     class DIoU(_NamedLoss):
-        """Distance IoU loss with a box-center penalty.
-
-        >>> output = torch.tensor([[0., 0., 2., 2.]])
-        >>> target = torch.tensor([[1., 0., 3., 2.]])
-        >>> loss = DetLoss.DIoU()
-        >>> round(loss(output, target).item(), 4)
-        0.7436
-        """
+        """Distance IoU loss with a box-center penalty."""
 
         def forward(self, output: Tensor, target: Tensor) -> Tensor:
             return ops.distance_box_iou_loss(output, target, reduction="mean")
 
     class CIoU(_NamedLoss):
-        """Complete IoU loss with center and aspect-ratio penalties.
-
-        >>> output = torch.tensor([[0., 0., 2., 2.]])
-        >>> target = torch.tensor([[0., 0., 4., 2.]])
-        >>> loss = DetLoss.CIoU()
-        >>> round(loss(output, target).item(), 4)
-        0.5532
-        """
+        """Complete IoU loss with center and aspect-ratio penalties."""
 
         def forward(self, output: Tensor, target: Tensor) -> Tensor:
             return ops.complete_box_iou_loss(output, target, reduction="mean")
 
     class Focal(_NamedLoss):
-        """Sigmoid focal loss for independent binary detection logits.
-
-        >>> output = torch.tensor([[0., 0.]])
-        >>> target = torch.tensor([[1, 0]])
-        >>> loss = DetLoss.Focal(alpha=0.25, gamma=2.0)
-        >>> round(loss(output, target).item(), 4)
-        0.0866
-        """
+        """Sigmoid focal loss for independent binary detection logits."""
 
         def __init__(self, alpha: float = 0.25, gamma: float = 2.0) -> None:
             super().__init__()

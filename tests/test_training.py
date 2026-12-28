@@ -1,3 +1,5 @@
+"""Test tensor-batch training, evaluation and model selection."""
+
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -5,18 +7,8 @@ from tempfile import TemporaryDirectory
 import torch
 from torch import nn
 
-from src.training import (
-    ClsEvaluator,
-    ClsMetric,
-    SegEvaluator,
-    SegLoss,
-    SegMetric,
-    cls_batch_step,
-    evaluate,
-    evaluate_classification,
-    fit,
-    load_checkpoint,
-)
+from src.common.types import ClsMtrcs, DetPred, DetTgt, SSegMtrcs
+from src.training import SegLoss, det_metrics, evaluate, fit, load_checkpoint
 
 
 class TrainingTests(unittest.TestCase):
@@ -24,64 +16,63 @@ class TrainingTests(unittest.TestCase):
         self.device = torch.device("cpu")
         self.logits = torch.tensor([[2., 0.], [1., 0.], [0., 3.]])
         self.labels = torch.tensor([0, 0, 1])
-        self.loader = [
-            (x, {"labels": y[:, None]})
-            for x, y in zip(self.logits.split(2), self.labels.split(2), strict=True)
-        ]
+        self.loader = list(zip(self.logits.split(2), self.labels.split(2), strict=True))
         self.criterion = nn.CrossEntropyLoss(weight=torch.tensor([1., 4.]))
-        self.metric = ClsMetric.Accuracy()
 
-    def test_classification_preserves_order_and_loss_reductions(self) -> None:
-        result = evaluate(
-            nn.Identity(), self.loader, self.device, evaluator=ClsEvaluator(),
-            metrics=[self.metric], criterion=self.criterion,
-        )
-        report = evaluate_classification(
-            nn.Identity(), iter(self.loader), self.device, classes=["a", "b"],
-            metrics=[self.metric], criterion=self.criterion,
-        )
-        batch_sum = sum(len(x) * self.criterion(x, y["labels"].flatten()).item() for x, y in self.loader)
+    def test_classification_uses_dataset_scores_and_sample_weighted_loss(self) -> None:
+        result = evaluate(nn.Identity(), iter(self.loader), self.device, self.criterion)
+        batch_sum = sum(len(x) * self.criterion(x, y).item() for x, y in self.loader)
+        assert result.loss is not None
         self.assertAlmostEqual(result.loss, batch_sum / 3)
-        self.assertAlmostEqual(report.loss, self.criterion(self.logits, self.labels).item())
-        self.assertEqual(result.metrics, report.metrics)
-        self.assertEqual(report.metrics[self.metric.get_name()], 1.0)
-        torch.testing.assert_close(report.targets, self.labels)
-        torch.testing.assert_close(report.probabilities, self.logits.softmax(1))
+        self.assertEqual((result.num_samples, result.num_batches), (3, 2))
+        self.assertEqual(result.metrics, ClsMtrcs(1., 1., 1., 1., 1., [[2, 0], [0, 1]]))
 
-    def test_failure_restores_frozen_modules_and_clears_predictions(self) -> None:
+    def test_failure_restores_frozen_modules(self) -> None:
         model = nn.Sequential(nn.Identity(), nn.Dropout())
         model[1].eval()
-        evaluator = ClsEvaluator()
-        bad_loader = [(self.logits, {"labels": 1 - self.labels}), (self.logits, {})]
-        with self.assertRaises(KeyError):
-            evaluate(model, bad_loader, self.device, evaluator=evaluator, metrics=[self.metric])
+        with self.assertRaises(ValueError):
+            evaluate(model, [*self.loader, (self.logits, self.labels[:, None])], self.device)
         self.assertEqual([m.training for m in model.modules()], [True, True, False])
-        evaluator.collect(evaluator.step(model, self.loader[1], self.device))
-        self.assertEqual(evaluator.compute([self.metric])[self.metric.get_name()], 1.0)
 
-    def test_fit_keeps_first_checkpoint_on_exact_tie(self) -> None:
+    def test_fit_stops_on_exact_tie(self) -> None:
         model = nn.Linear(2, 2)
         with TemporaryDirectory() as directory:
-            result = fit(
-                model, self.loader, self.loader, epochs=4, device=self.device, early_stop_patience=1,
+            history = fit(
+                model, self.loader, self.loader, epochs=4, device=self.device, patience=1,
                 optimizer=torch.optim.SGD(model.parameters(), lr=0), criterion=self.criterion,
-                batch_step=cls_batch_step, evaluator=ClsEvaluator(), metrics=[self.metric],
-                monitor=self.metric.get_name(), run_dir=Path(directory),
+                output_dir=directory,
             )
-            self.assertEqual(result.best_epoch, 1)
-            self.assertEqual(len(result.history), 2)
-            restored = nn.Linear(2, 2)
-            load_checkpoint(restored, result.best_checkpoint, self.device)
-            torch.testing.assert_close(restored(self.logits), model(self.logits))
+            self.assertEqual([train.epoch for train, _ in history], [1, 2])
+            for name in ("best.pt", "last.pt"):
+                restored = nn.Linear(2, 2)
+                load_checkpoint(restored, Path(directory) / name, self.device)
+                torch.testing.assert_close(restored(self.logits), model(self.logits))
 
-    def test_foreground_iou_and_confusion_matrix_survive_reset(self) -> None:
+    def test_segmentation_accumulates_valid_pixels(self) -> None:
         logits = torch.tensor([[[[1., 0., 1., 0.]], [[0., 1., 0., 1.]]]])
-        loader = [(logits, {"labels": torch.tensor([[[0, 1, 1, -100]]])})]
-        metric = SegMetric.ForegroundIoU()
-        evaluator = SegEvaluator(2)
-        result = evaluate(nn.Identity(), loader, self.device, evaluator=evaluator, metrics=[metric])
-        self.assertEqual(result.metrics[metric.get_name()], 0.5)
-        torch.testing.assert_close(evaluator.last_confusion_matrix, torch.tensor([[1, 0], [1, 1]]))
+        loader = [(logits, torch.tensor([[[0, 1, 1, 255]]]))] * 2
+        result = evaluate(nn.Identity(), loader, self.device, ignore_index=255)
+        self.assertIsNone(result.loss)
+        assert isinstance(result.metrics, SSegMtrcs)
+        self.assertEqual(result.metrics.foreground_iou, 0.5)
+        self.assertEqual(result.metrics.confusion_matrix, [[2, 0], [2, 2]])
+
+    def test_segmentation_fit_and_scheduler(self) -> None:
+        model = nn.Conv2d(1, 2, 1)
+        loader = [(torch.ones(1, 1, 2, 2), torch.tensor([[[0, 1], [1, -100]]]))]
+        optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+        scheduler = torch.optim.lr_scheduler.StepLR(optimizer, 1, gamma=0.5)
+        with TemporaryDirectory() as directory:
+            history = fit(model, loader, loader, optimizer, SegLoss.CrossEntropy(), self.device,
+                          epochs=2, scheduler=scheduler, output_dir=directory)
+        self.assertEqual([train.lr for train, _ in history], [0.1, 0.05])
+        self.assertIsInstance(history[-1][1].metrics, SSegMtrcs)
+
+    def test_detection_matches_per_image(self) -> None:
+        boxes = torch.tensor([[0., 0., 2., 2.]])
+        labels = torch.tensor([1])
+        result = det_metrics([DetPred(labels, boxes, torch.tensor([0.9]))], [DetTgt(labels, boxes)])
+        self.assertAlmostEqual(result.map50_95, 1.)
 
     def test_ignored_pixels_have_zero_loss_and_gradient(self) -> None:
         for loss in (SegLoss.CrossEntropy(), SegLoss.Focal(), SegLoss.Dice(), SegLoss.IoU(),
