@@ -53,20 +53,22 @@ def main() -> None:
 
         # -------------------- 2. 加载与划分数据集 --------------------
         logger.info("[2/5] Loading dataset from %s", DATASET_CONFIG)
+
         config = load_dataset_config(DATASET_CONFIG)
+
         classes = tuple(config["classes"].values())
         if classes != ("NoWater", "Water"):
             raise ValueError("Expected classes in this order: NoWater, Water")
 
         logger.info("Discovering image and annotation files...")
         paths = discover_samples(config)
+
         logger.info("Found %d sample pairs.", len(paths))
         samples = load_samples(paths, config, max_samples=MAX_SAMPLES, seed=SEED, logger=logger)
 
         logger.info("Building classification targets for %d samples...", len(samples))
         dataset = ClsDataset(samples)
         dataset.classes = classes
-        logger.warning("Water labels have not been reviewed by experts. Verify performance independently.")
 
         logger.info("Splitting dataset...")
         splits = split_dataset(dataset, seed=SEED)
