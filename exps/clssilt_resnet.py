@@ -16,7 +16,11 @@ from torch.optim.lr_scheduler import CosineAnnealingLR
 from torchvision.transforms import v2
 
 from src.algorithm.resnet18 import ResNet18
-from src.common.logging import setup_logging, shutdown_logging
+from src.common.logging import (
+    finish_logging,
+    setup_logging,
+    shutdown_logging,
+)
 from src.common.types import ClsMtrcs
 from src.data.augment import cls_augment, preprocess
 from src.data.builder import discover_samples, load_dataset_config, load_samples
@@ -35,6 +39,7 @@ from src.training.visualize import (
 # -------------------- 实验参数 --------------------
 DATASET_CONFIG = Path("dataset/clssilt.yaml")
 OUTPUT_DIR = Path("run/clssilt-resnet18")
+FINISH_MARKER = "Finish Training"
 SEED = 6666
 MAX_SAMPLES = 100
 BATCH_SIZE = 16
@@ -135,6 +140,7 @@ def main() -> None:
             for key, (_, tgt), row in zip(test_set.sample_ids, test_set.items, probabilities, strict=True):
                 writer.writerow([image_paths[key], tgt.label.item(), row.argmax().item(), row[1].item()])
         logger.info("Experiment complete | epochs=%d | output=%s", len(history), run_dir)
+        finish_logging(FINISH_MARKER)
     finally:
         shutdown_logging()
 
