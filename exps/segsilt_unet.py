@@ -34,6 +34,7 @@ from src.training.visualize import (
     save_sample_preview,
     save_segmentation_plots,
     save_training_curves,
+    save_worst_segmentation_plots,
 )
 
 # -------------------- 实验参数 --------------------
@@ -44,8 +45,8 @@ EXPERIMENT_CONFIG: dict[str, Any] = {
     "seed": 7788,
     "max_samples": None,
     "batch_size": 128,
-    "epochs": 5,
-    "patience": 20,
+    "epochs": 1000,
+    "patience": 50,
     "monitor": "foreground_iou",
 }
 
@@ -153,8 +154,14 @@ def main() -> None:
         model.load_state_dict(
             torch.load(run_dir / "best.pt", map_location=device, weights_only=True)
         )
+        batches: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
         test = eval_one_epoch(
-            model, test_loader, criterion, device, metric_cls=metric_cls
+            model,
+            test_loader,
+            criterion,
+            device,
+            metric_cls=metric_cls,
+            segmentation_batches=batches,
         )
 
         assert isinstance(test.metrics, SSegMtrcs)
@@ -170,19 +177,15 @@ def main() -> None:
         (run_dir / "test.json").write_text(
             json.dumps(asdict(test), indent=2), encoding="utf-8"
         )
-        images, masks = next(iter(test_loader))
-        with torch.inference_mode():
-            outputs = model(images.to(device))
-            predictions = torch.stack(
-                [pred.mask for pred in model.postprocess(outputs)]
-            ).cpu()
         save_segmentation_plots(
-            test.metrics.confusion_matrix,
-            dataset.classes,
-            images,
-            masks,
-            predictions,
-            run_dir,
+            test.metrics.confusion_matrix, dataset.classes, *batches[0], run_dir
+        )
+        save_worst_segmentation_plots(
+            batches,
+            run_dir / "test_worst_predictions.png",
+            monitor=experiment["monitor"],
+            num_classes=model.num_classes,
+            ignore_index=ignore_index,
         )
         logger.info(
             "Experiment complete | epochs=%d | output=%s", len(history), run_dir

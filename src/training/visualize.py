@@ -1,4 +1,4 @@
-"""Save training curves, classification reports and segmentation previews."""
+"""保存训练曲线、分类报告和语义分割预测图。"""
 
 import logging
 import math
@@ -13,12 +13,14 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import MaxNLocator
 from sklearn.metrics import ConfusionMatrixDisplay
 from torch import Tensor, nn
-from torchview import draw_graph
 from torchinfo import summary
+from torchview import draw_graph
 
-from src.common.types import EvlEpSmry, TrnEpSmry
+from src.common.types import EvlEpSmry, SSegPred, TrnEpSmry
 from src.data.dataset import ClsDataset, ImageDataset
 from src.data.visualize import plot_sample, plot_waterfall, save_figure
+
+from .metrics import SSegMetrics
 
 __all__ = [
     "save_class_preview",
@@ -28,6 +30,7 @@ __all__ = [
     "save_sample_preview",
     "save_segmentation_plots",
     "save_training_curves",
+    "save_worst_segmentation_plots",
 ]
 
 
@@ -188,3 +191,78 @@ def save_segmentation_plots(
     for ax, title in zip(axes[0], ("Image", "Target", "Prediction"), strict=True):
         ax.set_title(title)
     _save_plot(fig, run_dir / "test_predictions.png")
+
+
+def save_worst_segmentation_plots(
+    batches: Sequence[tuple[Tensor, Tensor, Tensor]],
+    path: Path,
+    *,
+    monitor: str,
+    num_classes: int,
+    ignore_index: int = -100,
+    fraction: float = 0.2,
+) -> None:
+    """按单图指标升序绘制测试集中得分最低的一部分样本。
+
+    Args:
+        batches: 测试顺序下的 CPU Batch，每项为输入图像、标注和预测类别图。
+        path: 输出图片路径。
+        monitor: 与模型选优一致的分割指标名，数值越大越好。
+        num_classes: 含背景的类别总数。
+        ignore_index: 不参与指标计算的像素值。
+        fraction: 有效样本的展示比例，数量向上取整。
+    """
+    if not 0 < fraction <= 1:
+        raise ValueError("fraction must be in (0, 1]")
+
+    ranked: list[tuple[float, int, Tensor, Tensor, Tensor]] = []
+    index = 0
+    for images, targets, predictions in batches:
+        for image, target, pred in zip(images, targets, predictions, strict=True):
+            index += 1
+            metrics = SSegMetrics(num_classes, ignore_index)
+            metrics.update([SSegPred(mask=pred)], target.unsqueeze(0))
+            score = getattr(metrics.compute(), monitor)
+            # 例如前景并集为空时 IoU 未定义，不能当作零分误判为最差样本。
+            if math.isfinite(score):
+                ranked.append((score, index, image, target, pred))
+
+    if not ranked:
+        logging.getLogger(__name__).warning("No finite scores for %s", monitor)
+        return
+    ranked.sort(key=lambda item: item[0])
+    count = math.ceil(len(ranked) * fraction)
+    columns = math.ceil(math.sqrt(count / 3))
+    rows = math.ceil(count / columns)
+    fig, axes = plt.subplots(
+        rows, 3 * columns, figsize=(5.4 * columns, 2.2 * rows), squeeze=False
+    )
+    fig.subplots_adjust(
+        wspace=0.05, hspace=0.32, left=0.01, right=0.99, bottom=0.01, top=1 - 0.28 / rows
+    )
+    fig.suptitle(
+        f"Lowest {fraction:.0%} by {monitor} | {count} of {len(ranked)} valid samples",
+        y=1,
+    )
+    colors = plt.get_cmap("viridis", num_classes).with_extremes(
+        under="gray", over="gray"
+    )
+    for ax in axes.flat:
+        ax.set_axis_off()
+    for group, (score, index, image, target, pred) in zip(
+        axes.reshape(-1, 3), ranked[:count], strict=False
+    ):
+        original, truth, prediction = group
+        plot_sample(image, ax=original)
+        original.set_title(f"Test #{index}", fontsize=9)
+        truth.set_title("Target", fontsize=9)
+        prediction.set_title(f"Prediction | {score:.4f}", fontsize=9)
+        for ax, mask in ((truth, target), (prediction, pred)):
+            ax.imshow(
+                mask.masked_fill(target == ignore_index, -1),
+                cmap=colors,
+                vmin=0,
+                vmax=num_classes - 1,
+                interpolation="nearest",
+            )
+    _save_plot(fig, path)

@@ -1,4 +1,4 @@
-"""Train and evaluate ResNet-18 for pipe water classification.
+"""训练并评估用于管道水体分类的 ResNet-18 模型。
 
 author: Ale
 date: 2026-12-26
@@ -9,6 +9,7 @@ import json
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import torch
 from torch.optim import AdamW
@@ -37,35 +38,42 @@ from src.training.visualize import (
 )
 
 # -------------------- 实验参数 --------------------
-DATASET_CONFIG = Path("dataset/clswater.yaml")
-OUTPUT_DIR = Path("run/clswater-resnet18")
-FINISH_MARKER = "Finish Training"
-SEED = 6666
-MAX_SAMPLES = 100
-BATCH_SIZE = 16
-EPOCHS = 1
+EXPERIMENT_CONFIG: dict[str, Any] = {
+    "dataset_config": "dataset/clswater.yaml",
+    "output_dir": "run/clswater-resnet18",
+    "finish_marker": "Finish Training",
+    "seed": 6666,
+    "max_samples": 100,
+    "batch_size": 16,
+    "epochs": 1,
+    "patience": None,
+    "monitor": "macro_f1",
+}
 
 
 def main() -> None:
+    """运行 ResNet-18 分类实验并导出测试结果。"""
     # -------------------- 1. 初始化实验环境 --------------------
-    torch.manual_seed(SEED)
+    experiment = EXPERIMENT_CONFIG
+    torch.manual_seed(experiment["seed"])
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    run_dir = OUTPUT_DIR / datetime.now(timezone.utc).astimezone().strftime(
-        "%Y%m%d-%H%M%S-%f"
-    )
+    run_dir = Path(experiment["output_dir"]) / datetime.now(
+        timezone.utc
+    ).astimezone().strftime("%Y%m%d-%H%M%S-%f")
     logger = setup_logging(
-        run_dir / "run.log", level="DEBUG", finish_marker=FINISH_MARKER
+        run_dir / "run.log",
+        level="DEBUG",
+        finish_marker=experiment["finish_marker"],
     )
 
     try:
-        logger.info(
-            "[1/5] ResNet-18 | device=%s | seed=%d | output=%s", device, SEED, run_dir
-        )
+        logger.info("[1/5] ResNet-18 | device=%s | run_dir=%s", device, run_dir)
+        logger.info("Config | %s", experiment)
 
         # -------------------- 2. 加载与划分数据集 --------------------
-        logger.info("[2/5] Loading dataset from %s", DATASET_CONFIG)
+        logger.info("[2/5] Loading dataset from %s", experiment["dataset_config"])
 
-        config = load_dataset_config(DATASET_CONFIG)
+        config = load_dataset_config(Path(experiment["dataset_config"]))
 
         classes = tuple(config["classes"].values())
         if classes != ("NoWater", "Water"):
@@ -76,7 +84,11 @@ def main() -> None:
 
         logger.info("Found %d sample pairs.", len(paths))
         samples = load_samples(
-            paths, config, max_samples=MAX_SAMPLES, seed=SEED, logger=logger
+            paths,
+            config,
+            max_samples=experiment["max_samples"],
+            seed=experiment["seed"],
+            logger=logger,
         )
 
         logger.info("Building classification targets for %d samples...", len(samples))
@@ -84,7 +96,7 @@ def main() -> None:
         dataset.classes = classes
 
         logger.info("Splitting dataset...")
-        splits = split_dataset(dataset, seed=SEED)
+        splits = split_dataset(dataset, seed=experiment["seed"])
         summarize_distribution(splits, logger)
         save_class_preview(splits["train"], run_dir / "samples.png")
 
@@ -92,14 +104,19 @@ def main() -> None:
         normalize = cls_augment.transforms[-1]
         train_loader, val_loader, test_loader = build_loaders(
             splits,
-            batch_size=BATCH_SIZE,
+            batch_size=experiment["batch_size"],
             train_transform=v2.Compose([preprocess, cls_augment]),
             eval_transform=v2.Compose([preprocess, normalize]),
-            generator=torch.Generator().manual_seed(SEED),
+            generator=torch.Generator().manual_seed(experiment["seed"]),
         )
 
         # -------------------- 3. 构建模型并训练 --------------------
-        logger.info("[3/5] Training | epochs=%d | batch size=%d", EPOCHS, BATCH_SIZE)
+        logger.info(
+            "[3/5] Training | epochs=%d | batch size=%d | patience=%s",
+            experiment["epochs"],
+            experiment["batch_size"],
+            experiment["patience"],
+        )
         model = ResNet18(num_classes=len(classes)).to(device)
         logger.info("Exporting model graph and summary...")
         inputs = torch.zeros(1, 3, 224, 224, device=device)
@@ -108,7 +125,7 @@ def main() -> None:
 
         criterion = ClsLoss.CrossEntropy().to(device)
         optimizer = AdamW(model.parameters(), lr=3e-4, weight_decay=1e-2)
-        scheduler = CosineAnnealingLR(optimizer, T_max=EPOCHS)
+        scheduler = CosineAnnealingLR(optimizer, T_max=experiment["epochs"])
 
         history = fit(
             model,
@@ -117,10 +134,11 @@ def main() -> None:
             optimizer,
             criterion,
             device,
-            epochs=EPOCHS,
+            epochs=experiment["epochs"],
+            patience=experiment["patience"],
             scheduler=scheduler,
             metric_cls=ClsMetrics,
-            monitor="macro_f1",
+            monitor=experiment["monitor"],
             output_dir=run_dir,
         )
         save_training_curves(history, run_dir / "curves.png")
@@ -180,7 +198,7 @@ def main() -> None:
         logger.info(
             "Experiment complete | epochs=%d | output=%s", len(history), run_dir
         )
-        finish_logging(FINISH_MARKER)
+        finish_logging(experiment["finish_marker"])
     finally:
         shutdown_logging()
 

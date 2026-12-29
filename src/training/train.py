@@ -28,6 +28,7 @@ def eval_one_epoch(
     device: torch.device,
     *,
     metric_cls: Callable[[], ClsMetrics | SSegMetrics],
+    segmentation_batches: list[tuple[Tensor, Tensor, Tensor]] | None = None,
 ) -> EvlEpSmry:
     """验证一轮，逐批传递预测和目标，按样本数汇总损失。"""
     model.eval()
@@ -48,7 +49,12 @@ def eval_one_epoch(
             targets = targets.to(device)
             outputs = model(images.to(device))
             loss = criterion(outputs, targets)
-            metrics.update(model.postprocess(outputs), targets)
+            preds = model.postprocess(outputs)
+            metrics.update(preds, targets)
+            # 仅测试时按需保留 CPU 上的类别图，不缓存 logits 或重复推理。
+            if segmentation_batches is not None:
+                masks = torch.stack([pred.mask for pred in preds]).cpu()
+                segmentation_batches.append((images.cpu(), targets.cpu(), masks))
 
             total_loss += loss.item() * len(images)
             count += len(images)
