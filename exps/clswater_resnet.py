@@ -53,7 +53,9 @@ def main() -> None:
     run_dir = OUTPUT_DIR / datetime.now(timezone.utc).astimezone().strftime(
         "%Y%m%d-%H%M%S-%f"
     )
-    logger = setup_logging(run_dir / "run.log", level="DEBUG")
+    logger = setup_logging(
+        run_dir / "run.log", level="DEBUG", finish_marker=FINISH_MARKER
+    )
 
     try:
         logger.info(

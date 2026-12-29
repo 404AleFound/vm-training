@@ -54,6 +54,7 @@ def main() -> None:
     logger = setup_logging(
         run_dir / "run.log",
         level="DEBUG",
+        finish_marker=FINISH_MARKER,
     )
 
     try:

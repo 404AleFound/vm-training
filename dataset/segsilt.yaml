@@ -9,14 +9,14 @@ task: seg
 # ---------------------------------------------------------------------------------------------
 # 02. 数据存储结构
 # ---------------------------------------------------------------------------------------------
-root: D:/19816/OneDrive/pipe-silt
+root: /root/repos/vm-training/dataset/pipe-silt
 images: images
 annotations: annotations/silt-segmentation
 
 # true 按子目录递归配对，false 只读取根目录中的文件。
 use_subdirs: true
 # null 加载全部子目录。指定部分目录时可写 [images_0_1000, images_1000_2000]。
-subdirs: null
+subdirs: [images_7000_8000, images_8000_9000]
 
 # ---------------------------------------------------------------------------------------------
 # 03. 文件格式
@@ -35,6 +35,6 @@ classes:
   0: background
   1: deposit-sediment
 # 旧版分割试验中与当前前景等价的标签。
-positive_labels: [deposit-debris, deposit-sludge]
+positive_labels: [deposit-debris, deposit-sludge, deposit-sediment]
 ignore_index: -100
-skip_empty: true
+skip_empty: false

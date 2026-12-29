@@ -24,6 +24,9 @@ matplotlib==3.10.8 ; python_version == "3.10"
 matplotlib==3.11.2 ; python_version >= "3.11"
 tqdm==4.70.1
 
+# 实验目录清理时保护并行训练任务
+filelock==3.13.1
+
 # VS Code Notebook 内核、交互进度条和模型结构预览
 ipykernel==6.30.1 ; python_version == "3.10"
 ipykernel==7.4.0 ; python_version >= "3.11"

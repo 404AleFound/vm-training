@@ -12,3 +12,7 @@ report/
 
 
 tests/
+
+*pipe-silt/
+
+*.zip

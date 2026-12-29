@@ -36,6 +36,30 @@ python -c "import torch; print(torch.__version__); print(torch.version.cuda); pr
 True
 ```
 
+## 在 Linux 服务器上解压数据集（可选）
+
+在 Ubuntu 或 Debian 服务器上，以 `root` 用户安装 `zip`（压缩）和 `unzip`（解压），并查看版本：
+
+```bash
+apt update && apt install -y zip unzip
+zip -v
+unzip -v
+```
+
+进入压缩包所在目录，将 `dataset.zip` 替换为实际文件名。解压前可查看最后一行汇总的解压后总字节数和文件数量，并确认目标磁盘空间充足：
+
+```bash
+mkdir -p /root/datasets
+unzip -l dataset.zip | tail -1
+df -h /root/datasets
+```
+
+将数据集解压到 `/root/datasets/`。`-q` 可避免逐行打印大量图片文件名：
+
+```bash
+unzip -q dataset.zip -d /root/datasets/
+```
+
 # 快速开始
 
 激活环境后，在项目根目录选择一个实验运行：
